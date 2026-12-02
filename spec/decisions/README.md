@@ -45,3 +45,4 @@ Don't rewrite a record to change its decision. Write a new record and mark the o
 | [0022](0022-canon-s-and-nikon-s-focus-points-from-their-af-blocks-nikon-s-named-points-by-the-focus-points-plugin-s-maps.md) | Canon's and Nikon's focus points, from their AF blocks; Nikon's named points by the Focus Points plugin's maps | Accepted | 2026-11-26 |
 | [0023](0023-the-time-s-milliseconds-the-drive-mode-and-the-camera-s-serial-number-for-finding-bursts.md) | The time's milliseconds, the drive mode and the camera's serial number, for finding bursts | Accepted | 2026-11-27 |
 | [0024](0024-open-now-under-mit-or-apache-2-0.md) | Open now, under MIT OR Apache-2.0 | Accepted | 2026-11-27 |
+| [0025](0025-packages-left-out-of-a-folder-s-listing.md) | Packages left out of a folder's listing | Accepted | 2026-12-02 |

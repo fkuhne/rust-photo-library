@@ -44,7 +44,7 @@ places = ["dep:flate2"]
 # Renaming that never writes over a file, `renamex_np` with `RENAME_EXCL` (record 0016).
 libc = "0.2.191"
 objc2 = "0.6.5"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL", "NSValue"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 trash = "5.4.0"

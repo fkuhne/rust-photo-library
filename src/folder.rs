@@ -36,7 +36,9 @@ pub struct Listing {
 /// The photos in `folder` and its subfolders, sorted by path; a RAW+JPEG pair is one photo.
 /// Hidden files and folders, whose names start with a dot, are left out, and all that's inside a
 /// hidden folder: the `._` files macOS writes beside photos on a memory card, for one (unchecked).
-/// The folder opened is listed even if its own name starts with a dot. A folder that isn't there,
+/// So are packages on a Mac, folders the system shows as one file, such as the Photos library, an
+/// app's own store of copies and previews, not the photographer's originals (record 0025). The
+/// folder opened is listed even if its own name starts with a dot, or it's a package. A folder that isn't there,
 /// or can't be listed, is a problem of its own kind (PhotoMatch's plan step 2.35).
 pub fn list(folder: &Path) -> Result<Listing, Problem> {
     if let Err(error) = std::fs::read_dir(folder) {
@@ -51,7 +53,7 @@ pub fn list(folder: &Path) -> Result<Listing, Problem> {
     let mut files = Vec::new();
     // `walkdir`'s own way of leaving hidden entries out, without going into hidden folders; each
     // entry comes as its own result, so a folder that can't be read doesn't end the walk.
-    for entry in walkdir::WalkDir::new(folder).into_iter().filter_entry(|entry| entry.depth() == 0 || !is_hidden(entry)) {
+    for entry in walkdir::WalkDir::new(folder).into_iter().filter_entry(|entry| entry.depth() == 0 || !(is_hidden(entry) || (entry.file_type().is_dir() && is_package(entry.path())))) {
         match entry {
             Ok(entry) if entry.file_type().is_file() && photo::is_supported(entry.path()) => files.push(entry.into_path()),
             Ok(_) => {}
@@ -69,6 +71,29 @@ pub fn list(folder: &Path) -> Result<Listing, Problem> {
 /// A file or folder whose name starts with a dot.
 fn is_hidden(entry: &walkdir::DirEntry) -> bool {
     entry.file_name().to_str().is_some_and(|name| name.starts_with('.'))
+}
+
+/// macOS alone: a package, as Finder takes it, by Apple's `NSURLIsPackageKey`, "true for packaged
+/// directories": the Photos library by its extension, Photo Booth's by its bundle bit (PhotoMatch's
+/// `folders.rs`, record 0067 there).
+#[cfg(target_os = "macos")]
+fn is_package(path: &Path) -> bool {
+    use objc2_foundation::{NSNumber, NSString, NSURLIsPackageKey, NSURL};
+    objc2::rc::autoreleasepool(|_| {
+        let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&path.to_string_lossy()), true);
+        let mut value = None;
+        // SAFETY: the key is Foundation's own constant, and its value an NSNumber, as Apple's
+        // reference has it; the downcast checks that.
+        if unsafe { url.getResourceValue_forKey_error(&mut value, NSURLIsPackageKey) }.is_err() {
+            return false;
+        }
+        value.and_then(|value| value.downcast::<NSNumber>().ok()).is_some_and(|number| number.boolValue())
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_package(_: &Path) -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -94,6 +119,21 @@ mod tests {
     }
 
     /// PhotoDev's test, without its edits files, and with a `._` file beside a photo.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn leaves_a_photos_library_out_unless_it_s_the_folder_opened() {
+        let dir = folder("package");
+        for name in ["DSC1.ARW", "Photos Library.photoslibrary/originals/0/IMG_0001.jpeg"] {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        }
+        let names = |listing: Listing| listing.photos.into_iter().map(|e| e.path.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(names(list(&dir).unwrap()), ["DSC1.ARW"]);
+        assert_eq!(names(list(&dir.join("Photos Library.photoslibrary")).unwrap()), ["IMG_0001.jpeg"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn lists_photos_with_subfolders_and_pairs_and_leaves_hidden_ones_out() {
         let dir = folder("photos");
