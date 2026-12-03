@@ -164,3 +164,19 @@ What an app needs, as of step 1.4:
 
 - Does PhotoMatch answer its thumbnail requests in a way that can abort, as PhotoDev's did? Step 2.1, in PhotoMatch's code.
 - How PhotoMatch's CI fetches the private library ([0002](../spec/decisions/0002-one-rust-crate-in-its-own-repository-pinned-by-each-app.md)). PhotoMatch's installers are built by CI, so its next release waits on it.
+
+## The metadata reader, from PhotoExif, 2026-12-03
+
+PhotoExif's reader moved here as `metadata` ([record 0026](../spec/decisions/0026-every-exif-xmp-and-iptc-detail-read-by-the-file-s-own-structure-from-photoexif.md)), for PhotoMatch's plan step 6.2. Measured on the planning Mac, a MacBook Air (Mac15,12), Apple M3, 8 GB, macOS 14.3, with ExifTool 13.55 from Homebrew.
+
+- **What moved:** `containers.rs`, `iptc.rs`, `mod.rs`, `source.rs`, `tags.rs`, `tiff.rs` and `xmp.rs`, from PhotoExif's `app/core/src/metadata/` at `34bfad6`. Changed on the way: a problem is the library's `PhotoGone`, `PhotoNotAllowed` or `Damaged`; the notes a reply carries no longer name PhotoExif or a record; comments point to this record. 23 tests come with it; the library's 121 pass.
+- **The comparison:**
+
+  ```sh
+  cargo build --release --example read_metadata
+  python3 -I scripts/compare_exiftool.py --cache <exiftool.json> target/release/examples/read_metadata <results.json> ~/Pictures/photomatch-samples/{sony-arw,other-makers,image-files,raw-jpeg-pair,broken-files,older-formats,places}
+  ```
+
+  77 photos of 37 types: ExifTool's 6,693 fields in the groups both list; **6,636 found (99.1%), 6,443 with the same value (96.3%)**, 187 shown differently, 6 different, 57 missing (47 in the X3F, which isn't walked), 84 ours only, none failed. The same as PhotoExif measured on 2026-11-30. The 6 different: a Lightroom retouch stroke listed whole where ExifTool gives its last point; IPTC's coded character set repeated; a Kodak tag's bytes; two Samsung white levels and a byte order. ExifTool's run took most of 7 minutes; the reader's 4 ms in the median file, 12 ms at most (a CR3), the program's start included.
+- **The names,** compared for the first time: of EXIF's fields matched by number, 161 pairs of names differ from ExifTool's. 128 are tags the reader leaves unnamed, `Tag0x9217` and the like, mostly makers' private tags that ExifTool also names `Exif_0x…`; among them four TIFF/EP tags Exiv2 names, `FocalPlaneResolutionUnit`, `ImageNumber`, `ExposureIndex` and `SensingMethod`. 33 are names of ours where ExifTool uses its own, `DateTime` for its `ModifyDate`, `PixelXDimension` for `ExifImageWidth`. Against [Exiv2's list of Exif 2.3's tags](https://exiv2.org/tags.html), read on 2026-12-03: 26 the same word for word; 6 where the page came back summarised, not checked (`InteroperabilityIndex`, `InteroperabilityVersion`, `FocalLengthIn35mmFilm`, `CameraOwnerName`, `BodySerialNumber`, `LensSpecification`); and 0x8827, ours `PhotographicSensitivity`, Exiv2's `ISOSpeedRatings`.
+

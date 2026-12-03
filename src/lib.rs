@@ -27,6 +27,9 @@ pub mod files;
 pub mod folder;
 /// Image files through the `image` crate, with their EXIF (PhotoMatch's record 0010).
 pub mod image_file;
+/// Every EXIF, XMP and IPTC detail a photo holds, each with where its value lies in the file, read by
+/// the file's own structure, from PhotoExif (record 0026).
+pub mod metadata;
 /// HEIC, HEIF and AVIF, decoded by the OS: ImageIO on macOS, WIC on Windows (PhotoMatch's record 0012).
 pub mod os_image;
 /// The photo interface: previews, orientation, details, which reader, RAW+JPEG pairs (PhotoMatch's record 0007).

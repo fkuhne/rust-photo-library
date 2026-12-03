@@ -93,4 +93,8 @@ The work, as small steps in order. Each step names the decision records it depen
 
   Done on 2026-12-02: `list` leaves out what macOS takes for a package, as it leaves hidden folders, unless it's the folder opened; 98 tests pass, the new one among them.
 
+- [x] 2.21 The metadata reader, from PhotoExif, for PhotoMatch's plan step 6.2 ([0026](decisions/0026-every-exif-xmp-and-iptc-detail-read-by-the-file-s-own-structure-from-photoexif.md)): `metadata::read`, every EXIF, XMP and IPTC detail of a photo with the place of its value, beside the library's other reading; the comparison with ExifTool.
+
+  Done on 2026-12-03: `src/metadata/` from PhotoExif's `34bfad6`, its 23 tests among the library's 121, all passing; `examples/read_metadata.rs`; `scripts/compare_exiftool.py`, now comparing names too. Over PhotoMatch's 77 samples, the same as PhotoExif measured; reads of 4 ms in the median file, 12 ms at most, the program's start included. See [`docs/inventory.md`](../docs/inventory.md#the-metadata-reader-from-photoexif-2026-12-03).
+
 - [ ] 2.2 PhotoDev on the library: its `library` module, `folder.rs` and `vendor` removed, its `edited` flag set after the library's listing, in PhotoDev's repository, with a record there that supersedes its 0008 for this code. Its tests, self-checks and originals test pass. Flips [0003](decisions/0003-private-now-written-so-it-can-be-opened.md) to Accepted, once every licence is listed.

@@ -46,3 +46,4 @@ Don't rewrite a record to change its decision. Write a new record and mark the o
 | [0023](0023-the-time-s-milliseconds-the-drive-mode-and-the-camera-s-serial-number-for-finding-bursts.md) | The time's milliseconds, the drive mode and the camera's serial number, for finding bursts | Accepted | 2026-11-27 |
 | [0024](0024-open-now-under-mit-or-apache-2-0.md) | Open now, under MIT OR Apache-2.0 | Accepted | 2026-11-27 |
 | [0025](0025-packages-left-out-of-a-folder-s-listing.md) | Packages left out of a folder's listing | Accepted | 2026-12-02 |
+| [0026](0026-every-exif-xmp-and-iptc-detail-read-by-the-file-s-own-structure-from-photoexif.md) | Every EXIF, XMP and IPTC detail read by the file's own structure, from PhotoExif | Accepted | 2026-12-03 |
