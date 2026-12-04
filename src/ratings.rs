@@ -505,6 +505,20 @@ impl Ratings {
         self.written.notify_all();
     }
 
+    /// Runs `edit` on the sidecar of `photo`, as a metadata edit does (record 0028), while no rating
+    /// is written to it, and keeps its new stamp, so that the next sync doesn't take PhotoMatch's
+    /// own edit for another app's.
+    pub fn edit_sidecar(&self, photo: &Path, edit: impl FnOnce(&Path) -> Result<sidecar::Stamp, sidecar::SidecarError>) -> Result<sidecar::Stamp, sidecar::SidecarError> {
+        let _io = self.sidecar_io.lock().map_err(|e| sidecar::SidecarError::Disk(e.to_string()))?;
+        let stamp = edit(&sidecar::path_for(photo))?;
+        if let Ok(mut entries) = self.entries.lock() {
+            if let Some(entry) = entries.get_mut(photo) {
+                entry.sidecar = Some(stamp);
+            }
+        }
+        Ok(stamp)
+    }
+
     /// Writes each photo's rating into its sidecar, and keeps the sidecars' new stamps. A
     /// sidecar another app changed since, later than PhotoMatch's change, is left for the next
     /// sync to read. Returns how many it wrote.

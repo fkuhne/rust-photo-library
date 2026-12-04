@@ -166,6 +166,32 @@ impl Packet {
         Ok(())
     }
 
+    /// A simple property's value as written, unescaped: an attribute's, or an element's text; none
+    /// where it isn't there, or isn't simple. Read here, not through the toolkit, which would give
+    /// an alias's base instead.
+    pub fn get(&self, uri: &str, name: &str) -> Option<String> {
+        let scan = self.scan(Some((uri, name))).ok()?;
+        let span = found_span(scan.found.first()?);
+        let raw = self.text[span.0..span.1].trim_start();
+        if raw.starts_with('<') {
+            let open_end = raw.find('>')?;
+            if raw[..open_end].ends_with('/') {
+                return Some(String::new());
+            }
+            let close = raw.rfind("</")?;
+            let inner = &raw[open_end + 1..close];
+            if inner.contains('<') {
+                return None;
+            }
+            Some(unescape(inner))
+        } else {
+            let quote_at = raw.find(['"', '\''])?;
+            let quote = &raw[quote_at..quote_at + 1];
+            let value = &raw[quote_at + 1..raw.rfind(quote)?];
+            Some(unescape(value))
+        }
+    }
+
     /// Removes the property `name` in the namespace `uri`, wherever it is.
     pub fn remove(&mut self, uri: &str, name: &str) -> Result<(), String> {
         let scan = self.scan(Some((uri, name)))?;
@@ -559,6 +585,16 @@ mod tests {
         let meta = read(p.text());
         assert_eq!(meta.property(XMP, "Rating").unwrap().value, "5");
         assert_eq!(meta.property_array(DC, "subject").map(|v| v.value).collect::<Vec<_>>(), ["One"]);
+    }
+
+    #[test]
+    fn a_simple_value_is_read_as_written_attribute_or_element() {
+        let p = Packet::parse(OTHER.into()).unwrap();
+        assert_eq!(p.get(TIFF, "Artist").as_deref(), Some("Bob"));
+        assert_eq!(p.get(XMP, "Rating").as_deref(), Some("2"));
+        assert_eq!(p.get("http://example.com/c1/", "Kept").as_deref(), Some("untouched & whole"));
+        assert_eq!(p.get(DC, "creator"), None, "a list isn't a simple value");
+        assert_eq!(p.get(XMP, "Label"), None);
     }
 
     #[test]

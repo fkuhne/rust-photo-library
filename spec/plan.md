@@ -101,4 +101,8 @@ The work, as small steps in order. Each step names the decision records it depen
 
   Done on 2026-12-04: `xmp_text.rs`, 8 tests; `sidecar::write` through it, every earlier sidecar test passing; `sidecar::described`, 2 tests more; 131 tests pass.
 
+- [x] 2.23 A sidecar's capture time shifted and put back, for PhotoMatch's plan step 6.5 ([0028](decisions/0028-a-sidecar-s-capture-time-shifted-into-every-time-field-and-put-back-as-it-was.md)).
+
+  Done on 2026-12-04: `time_fields`, `with_time`, `write_time_fields`, `shift_time`, `Packet::get`, `Ratings::edit_sidecar`; 134 tests pass, 3 new.
+
 - [ ] 2.2 PhotoDev on the library: its `library` module, `folder.rs` and `vendor` removed, its `edited` flag set after the library's listing, in PhotoDev's repository, with a record there that supersedes its 0008 for this code. Its tests, self-checks and originals test pass. Flips [0003](decisions/0003-private-now-written-so-it-can-be-opened.md) to Accepted, once every licence is listed.

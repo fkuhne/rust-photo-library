@@ -48,3 +48,4 @@ Don't rewrite a record to change its decision. Write a new record and mark the o
 | [0025](0025-packages-left-out-of-a-folder-s-listing.md) | Packages left out of a folder's listing | Accepted | 2026-12-02 |
 | [0026](0026-every-exif-xmp-and-iptc-detail-read-by-the-file-s-own-structure-from-photoexif.md) | Every EXIF, XMP and IPTC detail read by the file's own structure, from PhotoExif | Accepted | 2026-12-03 |
 | [0027](0027-xmp-sidecars-edited-as-text-and-a-sidecar-s-time-and-description-read.md) | XMP sidecars edited as text, and a sidecar's time and description read | Accepted | 2026-12-04 |
+| [0028](0028-a-sidecar-s-capture-time-shifted-into-every-time-field-and-put-back-as-it-was.md) | A sidecar's capture time shifted into every time field, and put back as it was | Accepted | 2026-12-04 |

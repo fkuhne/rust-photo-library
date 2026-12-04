@@ -224,6 +224,112 @@ pub fn described(photo: &Path) -> Option<Described> {
     })
 }
 
+/// The capture-time fields of a sidecar, each as written, `None` where absent (record 0028). A time
+/// shifted is written into the first three; `exif:DateTimeDigitized`, which Adobe's toolkit takes
+/// for an alias of `xmp:CreateDate`, only where the sidecar has it, so that no field keeps the old
+/// time. Kept whole for undo, which writes them back as they were.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeFields {
+    pub original: Option<String>,
+    pub created: Option<String>,
+    pub create_date: Option<String>,
+    pub digitized: Option<String>,
+}
+
+/// The capture-time fields of the sidecar at `path`, as written; all `None` when there's none.
+pub fn time_fields(path: &Path) -> Result<TimeFields, SidecarError> {
+    let Some(_) = parse(path)? else { return Ok(TimeFields::default()) };
+    let text = std::fs::read_to_string(path).map_err(|e| SidecarError::Disk(format!("can't read {}: {e}", path.display())))?;
+    let packet = Packet::parse(text).map_err(|e| SidecarError::Damaged(format!("can't read {}, so it's left as it is ({e})", path.display())))?;
+    Ok(TimeFields {
+        original: packet.get(xmp_ns::EXIF, "DateTimeOriginal"),
+        created: packet.get(PHOTOSHOP, "DateCreated"),
+        create_date: packet.get(xmp_ns::XMP, "CreateDate"),
+        digitized: packet.get(xmp_ns::EXIF, "DateTimeDigitized"),
+    })
+}
+
+/// Writes `fields` into the sidecar at `path`, each set or, where `None`, removed, all else kept; or
+/// makes one. A sidecar that can't be read is left as it is.
+pub fn write_time_fields(path: &Path, fields: &TimeFields) -> Result<Stamp, SidecarError> {
+    let mut packet = match parse(path)? {
+        Some(_) => Packet::parse(std::fs::read_to_string(path).map_err(|e| SidecarError::Disk(format!("can't read {}: {e}", path.display())))?)
+            .map_err(|e| SidecarError::Damaged(format!("can't read {}, so it's left as it is ({e})", path.display())))?,
+        None => Packet::new(),
+    };
+    let failed = |e: String| SidecarError::Disk(format!("can't set the time in {}: {e}", path.display()));
+    for (uri, prefix, name, value) in [
+        (xmp_ns::EXIF, "exif", "DateTimeOriginal", &fields.original),
+        (PHOTOSHOP, "photoshop", "DateCreated", &fields.created),
+        (xmp_ns::XMP, "xmp", "CreateDate", &fields.create_date),
+        (xmp_ns::EXIF, "exif", "DateTimeDigitized", &fields.digitized),
+    ] {
+        match value {
+            Some(v) => packet.set(uri, prefix, name, &Value::Text(v.clone())).map_err(failed)?,
+            None => packet.remove(uri, name).map_err(failed)?,
+        }
+    }
+    write_durably(path, packet.text().as_bytes())?;
+    Ok(stamp(path).ok_or_else(|| format!("{} is gone after writing it", path.display()))?)
+}
+
+/// `fields` with the capture time set to `time`, `YYYY-MM-DD HH:MM:SS`, with `fraction` and `zone`
+/// (`+01:00`) where given: in the three fields a shift writes, and in `exif:DateTimeDigitized`
+/// where it's there.
+pub fn with_time(fields: &TimeFields, time: &str, fraction: Option<&str>, zone: Option<&str>) -> TimeFields {
+    let mut value = time.replacen(' ', "T", 1);
+    if let Some(f) = fraction.filter(|f| !f.is_empty()) {
+        value.push('.');
+        value.push_str(f);
+    }
+    if let Some(z) = zone {
+        value.push_str(z);
+    }
+    TimeFields {
+        original: Some(value.clone()),
+        created: Some(value.clone()),
+        create_date: Some(value.clone()),
+        digitized: fields.digitized.as_ref().map(|_| value),
+    }
+}
+
+/// `time`, `YYYY-MM-DD HH:MM:SS`, moved by `minutes`, later or, below zero, earlier; none if it
+/// isn't such a time. On the calendar alone: no zone's daylight saving comes in, as a camera's
+/// clock knows none.
+pub fn shift_time(time: &str, minutes: i64) -> Option<String> {
+    let b = time.as_bytes();
+    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || b[10] != b' ' || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| time.get(r)?.parse::<i64>().ok();
+    let (y, mo, d, h, mi, s) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
+        return None;
+    }
+    // Days from 1970-01-01, by Howard Hinnant's days_from_civil, and back.
+    let days_from_civil = |y: i64, m: i64, d: i64| {
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = if y >= 0 { y } else { y - 399 } / 400;
+        let yoe = y - era * 400;
+        let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146097 + doe - 719468
+    };
+    let total = (days_from_civil(y, mo, d) * 1440 + h * 60 + mi) + minutes;
+    let (days, minute_of_day) = (total.div_euclid(1440), total.rem_euclid(1440));
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+    Some(format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{s:02}", minute_of_day / 60, minute_of_day % 60))
+}
+
 /// Photoshop's namespace, for `photoshop:DateCreated`.
 const PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
 
@@ -335,6 +441,41 @@ mod tests {
         assert_eq!(described(&photo).unwrap().taken, None);
         // A JPEG gets no sidecar.
         assert_eq!(described(&dir.join("DSC7.JPG")), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_time_shifts_across_days_months_years_and_leap_days() {
+        assert_eq!(shift_time("2024-10-08 12:09:25", 240).as_deref(), Some("2024-10-08 16:09:25"));
+        assert_eq!(shift_time("2024-12-31 23:30:00", 45).as_deref(), Some("2025-01-01 00:15:00"));
+        assert_eq!(shift_time("2024-03-01 01:00:00", -120).as_deref(), Some("2024-02-29 23:00:00"));
+        assert_eq!(shift_time("2023-03-01 00:00:00", -1).as_deref(), Some("2023-02-28 23:59:00"));
+        assert_eq!(shift_time("2024-10-08 12:09:25", 330).as_deref(), Some("2024-10-08 17:39:25"), "half an hour, as India's zone");
+        assert_eq!(shift_time("2024:10:08 12:09:25", 1), None);
+    }
+
+    #[test]
+    fn a_shifted_time_goes_into_every_time_field_and_comes_back_as_it_was() {
+        let dir = folder("times");
+        let path = dir.join("DSC5.xmp");
+        let before = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:exif="http://ns.adobe.com/exif/1.0/" xmp:Rating="3" exif:DateTimeDigitized="2024-10-08T12:09:25"/></rdf:RDF></x:xmpmeta>"#;
+        std::fs::write(&path, before).unwrap();
+        let old = time_fields(&path).unwrap();
+        assert_eq!(old, TimeFields { digitized: Some("2024-10-08T12:09:25".into()), ..Default::default() });
+        let new = with_time(&old, "2024-10-08 16:09:25", Some("35"), Some("+01:00"));
+        write_time_fields(&path, &new).unwrap();
+        let read = time_fields(&path).unwrap();
+        assert_eq!(read.original.as_deref(), Some("2024-10-08T16:09:25.35+01:00"));
+        assert_eq!((read.created.clone(), read.create_date.clone(), read.digitized.clone()), (read.original.clone(), read.original.clone(), read.original.clone()));
+        assert_eq!(read_with_tags(&path).unwrap().0.stars, 3, "the rating kept");
+        // Undo: the fields as they were, those absent removed.
+        write_time_fields(&path, &old).unwrap();
+        assert_eq!(time_fields(&path).unwrap(), old);
+        // No sidecar yet: one made, with the time alone.
+        let fresh = dir.join("DSC6.xmp");
+        write_time_fields(&fresh, &with_time(&TimeFields::default(), "2020-01-02 03:04:05", None, None)).unwrap();
+        let made = time_fields(&fresh).unwrap();
+        assert_eq!((made.original.as_deref(), made.digitized), (Some("2020-01-02T03:04:05"), None));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
