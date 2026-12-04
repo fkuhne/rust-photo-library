@@ -28,6 +28,9 @@ blake3 = "1.8.7"
 same-file = "1.0.6"
 walkdir = "2.5.0"
 xmp_toolkit = "1.12.1"
+# XMP edited as text, so a sidecar keeps every byte PhotoMatch doesn't change (record 0027): MIT,
+# the version Tauri builds in the apps already.
+quick-xml = "0.42.0"
 
 # For the feature `places`: reading the place list built in. The version `png` and `tiff` bring
 # already (record 0010).

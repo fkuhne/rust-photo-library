@@ -97,4 +97,8 @@ The work, as small steps in order. Each step names the decision records it depen
 
   Done on 2026-12-03: `src/metadata/` from PhotoExif's `34bfad6`, its 23 tests among the library's 121, all passing; `examples/read_metadata.rs`; `scripts/compare_exiftool.py`, now comparing names too. Over PhotoMatch's 77 samples, the same as PhotoExif measured; reads of 4 ms in the median file, 12 ms at most, the program's start included. See [`docs/inventory.md`](../docs/inventory.md#the-metadata-reader-from-photoexif-2026-12-03).
 
+- [x] 2.22 Sidecars edited as text, and a sidecar's time and description read, for PhotoMatch's plan step 6.4 ([0027](decisions/0027-xmp-sidecars-edited-as-text-and-a-sidecar-s-time-and-description-read.md)).
+
+  Done on 2026-12-04: `xmp_text.rs`, 8 tests; `sidecar::write` through it, every earlier sidecar test passing; `sidecar::described`, 2 tests more; 131 tests pass.
+
 - [ ] 2.2 PhotoDev on the library: its `library` module, `folder.rs` and `vendor` removed, its `edited` flag set after the library's listing, in PhotoDev's repository, with a record there that supersedes its 0008 for this code. Its tests, self-checks and originals test pass. Flips [0003](decisions/0003-private-now-written-so-it-can-be-opened.md) to Accepted, once every licence is listed.

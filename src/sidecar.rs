@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
-use xmp_toolkit::{FromStrOptions, ToStringOptions, XmpDateTime, XmpMeta, XmpValue, xmp_gps, xmp_ns};
+use xmp_toolkit::{FromStrOptions, XmpDateTime, XmpMeta, xmp_gps, xmp_ns};
+
+use crate::xmp_text::{Packet, Value};
 
 use crate::files::write_durably;
 use crate::photo::{has_extension, Position};
@@ -128,57 +130,120 @@ fn rating_of(meta: &XmpMeta) -> Rating {
     Rating { pick, stars: xmp_rating.clamp(0, 5) as u8, label }
 }
 
-/// Writes `rating` and `tags` into the sidecar at `path`, keeping all else it holds, or makes one;
-/// and returns its stamp after. The tags as Lightroom Classic writes keywords (record 0012):
-/// each in `lr:hierarchicalSubject`, its levels between `|`, and every level in `dc:subject`;
-/// both lists written whole, so `&[]` leaves none.
+/// Writes `rating` and `tags` into the sidecar at `path`, keeping all else it holds byte for byte,
+/// or makes one; and returns its stamp after. The tags as Lightroom Classic writes keywords (record
+/// 0012): each in `lr:hierarchicalSubject`, its levels between `|`, and every level in
+/// `dc:subject`; both lists written whole, so `&[]` leaves none. The packet is edited as text
+/// (record 0027): Adobe's XMP Toolkit only reads it, to refuse a damaged one and to read the label
+/// it holds; written through the toolkit, a sidecar lost the aliases it merges.
 pub fn write(path: &Path, rating: Rating, tags: &[String]) -> Result<Stamp, SidecarError> {
-    let mut meta = match parse(path)? {
-        Some(meta) => meta,
-        None => XmpMeta::new().map_err(|e| e.to_string())?,
+    let meta = parse(path)?;
+    let mut packet = match &meta {
+        Some(_) => Packet::parse(std::fs::read_to_string(path).map_err(|e| SidecarError::Disk(format!("can't read {}: {e}", path.display())))?)
+            .map_err(|e| SidecarError::Damaged(format!("can't read {}, so it's left as it is ({e})", path.display())))?,
+        None => Packet::new(),
     };
-    let failed = |e: xmp_toolkit::XmpError| format!("can't set the rating in {}: {e}", path.display());
+    let failed = |e: String| format!("can't set the rating in {}: {e}", path.display());
+    let text = |s: &str| Value::Text(s.to_string());
 
-    meta.set_property(xmp_ns::XMP, "Rating", &XmpValue::new(rating.stars.min(5).to_string())).map_err(failed)?;
+    packet.set(xmp_ns::XMP, "xmp", "Rating", &text(&rating.stars.min(5).to_string())).map_err(failed)?;
     // Lightroom Classic 13.2's flags: picked 1 and good, unpicked 0, rejected -1 and not good.
     let (pick, good) = match rating.pick {
-        Pick::Picked => ("1", Some(true)),
+        Pick::Picked => ("1", Some("True")),
         Pick::Unpicked => ("0", None),
-        Pick::Rejected => ("-1", Some(false)),
+        Pick::Rejected => ("-1", Some("False")),
     };
-    meta.set_property(XMP_DM, "pick", &XmpValue::new(pick.to_string())).map_err(failed)?;
+    packet.set(XMP_DM, "xmpDM", "pick", &text(pick)).map_err(failed)?;
     match good {
-        Some(good) => meta.set_property_bool(XMP_DM, "good", &XmpValue::new(good)).map_err(failed)?,
-        None => meta.delete_property(XMP_DM, "good").map_err(failed)?,
+        Some(good) => packet.set(XMP_DM, "xmpDM", "good", &text(good)).map_err(failed)?,
+        None => packet.remove(XMP_DM, "good").map_err(failed)?,
     }
     match LABELS.iter().find(|(label, _)| *label == rating.label) {
-        Some((_, name)) => meta.set_property(xmp_ns::XMP, "Label", &XmpValue::new(name.to_string())).map_err(failed)?,
+        Some((_, name)) => packet.set(xmp_ns::XMP, "xmp", "Label", &text(name)).map_err(failed)?,
         // A label PhotoMatch doesn't have, such as Purple, stays.
         None => {
-            let theirs = meta.property(xmp_ns::XMP, "Label").map(|v| v.value);
+            let theirs = meta.as_ref().and_then(|m| m.property(xmp_ns::XMP, "Label")).map(|v| v.value);
             if theirs.is_some_and(|l| our_label(&l).is_some()) {
-                meta.delete_property(xmp_ns::XMP, "Label").map_err(failed)?;
+                packet.remove(xmp_ns::XMP, "Label").map_err(failed)?;
             }
         }
     }
-    XmpMeta::register_namespace(LIGHTROOM, "lr").map_err(failed)?;
-    meta.delete_property(LIGHTROOM, "hierarchicalSubject").map_err(failed)?;
-    meta.delete_property(xmp_ns::DC, "subject").map_err(failed)?;
-    let bag = |name: &str| XmpValue::new(name.to_string()).set_is_array(true);
-    for tag in tags {
-        meta.append_array_item(LIGHTROOM, &bag("hierarchicalSubject"), &XmpValue::new(tag.replace(" > ", "|"))).map_err(failed)?;
-    }
-    for level in tidy(tags.iter().flat_map(|tag| tag.split(" > ").map(str::to_string)).collect()) {
-        meta.append_array_item(xmp_ns::DC, &bag("subject"), &XmpValue::new(level)).map_err(failed)?;
-    }
-    let now = XmpDateTime::current().map_err(failed)?;
-    meta.set_property_date(xmp_ns::XMP, "MetadataDate", &XmpValue::new(now)).map_err(failed)?;
+    let paths: Vec<String> = tags.iter().map(|tag| tag.replace(" > ", "|")).collect();
+    packet.set(LIGHTROOM, "lr", "hierarchicalSubject", &Value::Bag(paths)).map_err(failed)?;
+    let levels = tidy(tags.iter().flat_map(|tag| tag.split(" > ").map(str::to_string)).collect());
+    packet.set(xmp_ns::DC, "dc", "subject", &Value::Bag(levels)).map_err(failed)?;
+    let now = XmpDateTime::current().map_err(|e| failed(e.to_string()))?;
+    packet.set(xmp_ns::XMP, "xmp", "MetadataDate", &text(&now.to_string())).map_err(failed)?;
 
-    let text = meta
-        .to_string_with_options(ToStringOptions::default().omit_packet_wrapper().use_compact_format())
-        .map_err(|e| format!("can't write {}: {e}", path.display()))?;
-    write_durably(path, text.as_bytes())?;
+    write_durably(path, packet.text().as_bytes())?;
     Ok(stamp(path).ok_or_else(|| format!("{} is gone after writing it", path.display()))?)
+}
+
+/// What a RAW file's sidecar says of the photo, beside its rating, for an app to show over what the
+/// file itself holds (record 0027; PhotoMatch's record 0088): its capture time and time zone, and
+/// its title, caption, author and copyright. Each is `None` where the sidecar holds none.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Described {
+    /// As set on the camera's clock, `YYYY-MM-DD HH:MM:SS`, from `exif:DateTimeOriginal`, else
+    /// `photoshop:DateCreated` with a time.
+    pub taken: Option<String>,
+    /// The fraction of a second after `taken`, as written, such as `"35"`.
+    pub fraction: Option<String>,
+    /// Its offset from UTC, `+01:00`, where the date says.
+    pub zone: Option<String>,
+    pub title: Option<String>,
+    pub caption: Option<String>,
+    /// The authors, joined by commas.
+    pub author: Option<String>,
+    pub copyright: Option<String>,
+}
+
+/// What the sidecar of `photo` says of it; `None` when it gets none, or none is there, or it can't
+/// be read. Read fresh each time, as another app may set it.
+pub fn described(photo: &Path) -> Option<Described> {
+    if !has_sidecar(photo) {
+        return None;
+    }
+    let meta = parse(&path_for(photo)).ok()??;
+    let date = meta
+        .property(xmp_ns::EXIF, "DateTimeOriginal")
+        .or_else(|| meta.property(PHOTOSHOP, "DateCreated").filter(|v| v.value.contains('T')))
+        .map(|v| v.value);
+    let (taken, fraction, zone) = date.as_deref().map(split_date).unwrap_or_default();
+    let alt = |name: &str| meta.localized_text(xmp_ns::DC, name, None, "x-default").map(|(v, _)| v.value).filter(|s| !s.trim().is_empty());
+    let authors: Vec<String> = meta.property_array(xmp_ns::DC, "creator").map(|v| v.value).filter(|s| !s.trim().is_empty()).collect();
+    Some(Described {
+        taken,
+        fraction,
+        zone,
+        title: alt("title"),
+        caption: alt("description"),
+        author: (!authors.is_empty()).then(|| authors.join(", ")),
+        copyright: alt("rights"),
+    })
+}
+
+/// Photoshop's namespace, for `photoshop:DateCreated`.
+const PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
+
+/// An XMP date, `2024-10-08T16:09:25.35+01:00`: its time `2024-10-08 16:09:25`, the fraction of a
+/// second, and the zone. A date without a time has none of them.
+fn split_date(date: &str) -> (Option<String>, Option<String>, Option<String>) {
+    let date = date.trim();
+    if date.len() < 16 || date.as_bytes().get(10) != Some(&b'T') {
+        return (None, None, None);
+    }
+    let rest = &date[11..];
+    let zone_at = rest.find(['+', '-', 'Z']);
+    let (clock, zone) = match zone_at {
+        Some(at) => (&rest[..at], Some(&rest[at..])),
+        None => (rest, None),
+    };
+    let (clock, fraction) = clock.split_once('.').map_or((clock, None), |(c, f)| (c, Some(f.to_string())));
+    let clock = if clock.len() == 5 { format!("{clock}:00") } else { clock.to_string() };
+    let zone = zone.map(|z| if z == "Z" { "+00:00".to_string() } else { z.to_string() });
+    (Some(format!("{} {clock}", &date[..10])), fraction, zone)
 }
 
 /// The sidecar at `path`, `None` when there's none, or why it can't be read. A sidecar must
@@ -224,6 +289,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_rating_keeps_an_alias_and_its_value_where_the_toolkit_merged_them() {
+        // tiff:Artist aliases dc:creator: the toolkit kept only Alice (PhotoMatch's notes, 2026-12-03).
+        let dir = folder("alias");
+        let path = dir.join("DSC9.xmp");
+        let other = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:tiff="http://ns.adobe.com/tiff/1.0/"
+    xmlns:exif="http://ns.adobe.com/exif/1.0/"
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+   tiff:Artist="Bob" exif:DateTimeDigitized="2024-10-08T09:09:25">
+   <dc:creator><rdf:Seq><rdf:li>Alice</rdf:li></rdf:Seq></dc:creator>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+"#;
+        std::fs::write(&path, other).unwrap();
+        write(&path, Rating { pick: Pick::Picked, stars: 3, label: Label::Blue }, &["Travel > Lisbon".to_string()]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("tiff:Artist=\"Bob\"") && text.contains("exif:DateTimeDigitized=\"2024-10-08T09:09:25\"") && text.contains("<rdf:li>Alice</rdf:li>"), "{text}");
+        let (rating, tags) = read_with_tags(&path).unwrap();
+        assert_eq!((rating, tags), (Rating { pick: Pick::Picked, stars: 3, label: Label::Blue }, vec!["Travel > Lisbon".to_string()]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_sidecar_s_time_and_description_are_read() {
+        let dir = folder("described");
+        let photo = dir.join("DSC7.ARW");
+        let xmp = |inner: &str| format!(r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" {inner}</rdf:Description></rdf:RDF></x:xmpmeta>"#);
+        std::fs::write(photo.with_extension("xmp"), xmp(r#"exif:DateTimeOriginal="2024-10-08T16:09:25.35+01:00" photoshop:DateCreated="2024-10-08T10:00:00"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Tram 28</rdf:li></rdf:Alt></dc:title><dc:description><rdf:Alt><rdf:li xml:lang="x-default">Alfama</rdf:li></rdf:Alt></dc:description><dc:creator><rdf:Seq><rdf:li>Ana</rdf:li><rdf:li>Bo</rdf:li></rdf:Seq></dc:creator><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">© Ana</rdf:li></rdf:Alt></dc:rights>"#)).unwrap();
+        let d = described(&photo).unwrap();
+        assert_eq!(d.taken.as_deref(), Some("2024-10-08 16:09:25"));
+        assert_eq!((d.fraction.as_deref(), d.zone.as_deref()), (Some("35"), Some("+01:00")));
+        assert_eq!((d.title.as_deref(), d.caption.as_deref(), d.author.as_deref(), d.copyright.as_deref()), (Some("Tram 28"), Some("Alfama"), Some("Ana, Bo"), Some("© Ana")));
+        // photoshop:DateCreated when there's no exif:DateTimeOriginal; a date alone is no time.
+        std::fs::write(photo.with_extension("xmp"), xmp(r#"photoshop:DateCreated="2024-10-08T10:00Z">"#)).unwrap();
+        let d = described(&photo).unwrap();
+        assert_eq!((d.taken.as_deref(), d.zone.as_deref(), d.title), (Some("2024-10-08 10:00:00"), Some("+00:00"), None));
+        std::fs::write(photo.with_extension("xmp"), xmp(r#"photoshop:DateCreated="2024-10-08">"#)).unwrap();
+        assert_eq!(described(&photo).unwrap().taken, None);
+        // A JPEG gets no sidecar.
+        assert_eq!(described(&dir.join("DSC7.JPG")), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

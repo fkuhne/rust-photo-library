@@ -47,6 +47,8 @@ pub mod raw;
 /// XMP sidecars beside RAW files, as Lightroom Classic and Capture One read them: only the pick,
 /// the stars and the label changed, all else kept (PhotoMatch's record 0014).
 pub mod sidecar;
+/// An XMP packet edited as text: only the properties asked for change (record 0027).
+pub mod xmp_text;
 /// Thumbnails, details and the large view's images, cached on disk (PhotoMatch's records 0015 and 0034).
 pub mod thumbs;
 /// Photos moved to the Trash with their companion and sidecar, and put back (record 0015).

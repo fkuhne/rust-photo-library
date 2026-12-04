@@ -1,0 +1,569 @@
+//! An XMP packet edited as text (record 0027): only the properties asked for change, and every other
+//! byte of the packet stays as it was. Adobe's XMP Toolkit, which reads the packets, merges the
+//! aliases it knows as it parses and writes the whole packet again, so a sidecar rewritten through
+//! it lost `tiff:Artist` beside `dc:creator`, and the alias's value where the two differed
+//! (PhotoMatch's `docs/photo-browser.md`, 2026-12-03). Here a property is found wherever RDF puts it,
+//! as an attribute of an `rdf:Description` or as an element inside one, by its namespace's URI,
+//! whatever prefix the packet gives it; a namespace is declared only where the packet lacks it.
+//! The packet is tokenised by quick-xml; the attributes' places are read from the text itself.
+
+use quick_xml::events::Event;
+use quick_xml::Reader;
+
+const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+
+/// A property's value, as RDF writes it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    /// A simple value, written as an attribute of the description.
+    Text(String),
+    /// An unordered list, `rdf:Bag`, such as keywords.
+    Bag(Vec<String>),
+    /// An ordered list, `rdf:Seq`, such as authors.
+    Seq(Vec<String>),
+    /// A text in its default language, `rdf:Alt` with `xml:lang="x-default"`, such as a title.
+    Alt(String),
+}
+
+/// An XMP packet, its text kept as it came.
+#[derive(Clone, Debug)]
+pub struct Packet {
+    text: String,
+}
+
+/// A namespace binding in scope.
+#[derive(Clone, Debug)]
+struct Binding {
+    prefix: String,
+    uri: String,
+}
+
+/// An attribute in a start tag: its name, its value as written, and where it lies in the text,
+/// the white space before it included.
+#[derive(Clone, Debug)]
+struct Attribute {
+    name: String,
+    value: String,
+    span: (usize, usize),
+}
+
+/// An `rdf:Description`, where its start tag lies, whether it closes itself, its tag's name as
+/// written, the bindings in scope inside it, and its attributes.
+#[derive(Clone, Debug)]
+struct Description {
+    start: (usize, usize),
+    empty: bool,
+    tag: String,
+    scope: Vec<Binding>,
+    attributes: Vec<Attribute>,
+}
+
+/// Where a property was found.
+#[derive(Clone, Debug)]
+enum Found {
+    /// An attribute of the description, its span the white space before it included.
+    Attribute { span: (usize, usize) },
+    /// An element inside the description, from its start tag to its end, the white space before it
+    /// included.
+    Element { span: (usize, usize) },
+}
+
+/// What a scan finds: the descriptions, the properties asked for, and the `rdf:RDF` element's
+/// start tag, where a description can go when there's none.
+#[derive(Debug, Default)]
+struct Scan {
+    descriptions: Vec<Description>,
+    found: Vec<Found>,
+    rdf_start: Option<(usize, usize)>,
+}
+
+impl Packet {
+    /// An empty packet, as a new sidecar starts.
+    pub fn new() -> Packet {
+        Packet {
+            text: concat!(
+                "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"photo-library\">\n",
+                " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n",
+                "  <rdf:Description rdf:about=\"\"/>\n",
+                " </rdf:RDF>\n",
+                "</x:xmpmeta>\n"
+            )
+            .to_string(),
+        }
+    }
+
+    /// A packet from its text, which must hold an `rdf:RDF` element.
+    pub fn parse(text: String) -> Result<Packet, String> {
+        let packet = Packet { text };
+        let scan = packet.scan(None)?;
+        if scan.rdf_start.is_none() {
+            return Err("no rdf:RDF element".into());
+        }
+        Ok(packet)
+    }
+
+    /// The packet's text.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Sets the property `name` in the namespace `uri` to `value`, where it is, or in the first
+    /// description; `prefix` is used only if the packet has none for `uri`. An empty list removes it.
+    pub fn set(&mut self, uri: &str, prefix: &str, name: &str, value: &Value) -> Result<(), String> {
+        if matches!(value, Value::Bag(items) | Value::Seq(items) if items.is_empty()) {
+            return self.remove(uri, name);
+        }
+        self.ensure_description()?;
+        let scan = self.scan(Some((uri, name)))?;
+        // Extra copies go first, from the last, so that the first's place holds.
+        for found in scan.found.iter().skip(1).rev() {
+            self.cut(found_span(found));
+        }
+        let scan = self.scan(Some((uri, name)))?;
+        let (index, at) = match scan.found.first() {
+            Some(Found::Attribute { span }) if matches!(value, Value::Text(_)) => {
+                // An attribute keeps its place and its prefix; only its value changes.
+                let quote_open = self.text[span.0..span.1].find(['"', '\'']).ok_or("an attribute without a quote")? + span.0;
+                let quote = &self.text[quote_open..quote_open + 1];
+                let Value::Text(text) = value else { unreachable!() };
+                self.text.replace_range(quote_open..span.1, &format!("{quote}{}{quote}", escape(text)));
+                return Ok(());
+            }
+            Some(found) => {
+                let span = found_span(found);
+                let description = description_holding(&scan, span.0).unwrap_or(0);
+                self.cut(span);
+                (description, Some(span.0))
+            }
+            None => (0, None),
+        };
+        let scan = self.scan(None)?;
+        let description = scan.descriptions.get(index).or(scan.descriptions.first()).ok_or("no description")?.clone();
+        let qualified = self.declare(&description, uri, prefix)?;
+        // Declaring a namespace grew the start tag: scan again for the places.
+        let scan = self.scan(None)?;
+        let description = scan.descriptions.iter().find(|d| d.start.0 == description.start.0).ok_or("a description lost")?.clone();
+        let rdf = description.scope.iter().rev().find(|b| b.uri == RDF).map(|b| b.prefix.clone()).unwrap_or_else(|| "rdf".into());
+        let qname = format!("{qualified}:{name}");
+        match value {
+            Value::Text(text) if at.is_none() => {
+                // A new simple value as an attribute, as Lightroom writes them, before the tag closes.
+                let close = description.start.1 - if description.empty { 2 } else { 1 };
+                let before = self.text[..close].trim_end().len();
+                let indent = attribute_indent(&self.text, &description);
+                self.text.insert_str(before, &format!("{indent}{qname}=\"{}\"", escape(text)));
+            }
+            _ => {
+                let indent = element_indent(&self.text, &description);
+                let element = element_text(&qname, &rdf, value, &indent);
+                match at {
+                    // Where the old one was, so that the order stays.
+                    Some(at) if at > description.start.1 => self.text.insert_str(at, &format!("\n{indent}{element}")),
+                    _ => self.insert_child(&description, &format!("{indent}{element}"))?,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes the property `name` in the namespace `uri`, wherever it is.
+    pub fn remove(&mut self, uri: &str, name: &str) -> Result<(), String> {
+        let scan = self.scan(Some((uri, name)))?;
+        for found in scan.found.iter().rev() {
+            self.cut(found_span(found));
+        }
+        Ok(())
+    }
+
+    /// Cuts `span` out of the text.
+    fn cut(&mut self, span: (usize, usize)) {
+        self.text.replace_range(span.0..span.1, "");
+    }
+
+    /// A description, made in `rdf:RDF` when the packet has none.
+    fn ensure_description(&mut self) -> Result<(), String> {
+        let scan = self.scan(None)?;
+        if !scan.descriptions.is_empty() {
+            return Ok(());
+        }
+        let rdf = scan.rdf_start.ok_or("no rdf:RDF element")?;
+        let tag = &self.text[rdf.0..rdf.1];
+        if tag.ends_with("/>") {
+            let name = tag_name(tag);
+            self.text.replace_range(rdf.1 - 2..rdf.1, &format!(">\n  <{0}:Description {0}:about=\"\"/>\n </{name}>", prefix_of(name)));
+        } else {
+            self.text.insert_str(rdf.1, &format!("\n  <{}:Description {}:about=\"\"/>", prefix_of(tag_name(tag)), prefix_of(tag_name(tag))));
+        }
+        Ok(())
+    }
+
+    /// The prefix the packet gives `uri` inside `description`, or `prefix` declared on it, made
+    /// unique if another namespace has it.
+    fn declare(&mut self, description: &Description, uri: &str, prefix: &str) -> Result<String, String> {
+        if let Some(bound) = description.scope.iter().rev().find(|b| b.uri == uri) {
+            return Ok(bound.prefix.clone());
+        }
+        let taken = |p: &str| description.scope.iter().any(|b| b.prefix == p);
+        let mut chosen = prefix.to_string();
+        let mut n = 2;
+        while taken(&chosen) {
+            chosen = format!("{prefix}{n}");
+            n += 1;
+        }
+        let close = description.start.1 - if description.empty { 2 } else { 1 };
+        let before = self.text[..close].trim_end().len();
+        let indent = attribute_indent(&self.text, description);
+        self.text.insert_str(before, &format!("{indent}xmlns:{chosen}=\"{}\"", escape(uri)));
+        Ok(chosen)
+    }
+
+    /// Puts `child` first inside `description`, opening it if it closes itself.
+    fn insert_child(&mut self, description: &Description, child: &str) -> Result<(), String> {
+        let parent_indent = line_indent(&self.text, description.start.0);
+        if description.empty {
+            let end = description.start.1;
+            self.text.replace_range(end - 2..end, &format!(">\n{child}\n{parent_indent}</{}>", description.tag));
+        } else {
+            self.text.insert_str(description.start.1, &format!("\n{child}"));
+        }
+        Ok(())
+    }
+
+    /// Walks the packet: its descriptions, and where the property `wanted` is, if one is asked.
+    fn scan(&self, wanted: Option<(&str, &str)>) -> Result<Scan, String> {
+        let mut reader = Reader::from_str(&self.text);
+        reader.config_mut().trim_text(false);
+        reader.config_mut().expand_empty_elements = false;
+        let mut scan = Scan::default();
+        let mut scopes: Vec<Vec<Binding>> = vec![vec![Binding { prefix: "xml".into(), uri: "http://www.w3.org/XML/1998/namespace".into() }]];
+        // The open elements: their depth, whether each is a description (its index), and where a
+        // wanted property's element began.
+        let mut open: Vec<(Option<usize>, Option<usize>)> = Vec::new();
+        loop {
+            let before = reader.buffer_position() as usize;
+            let event = reader.read_event().map_err(|e| format!("the XMP can't be read: {e}"))?;
+            let after = reader.buffer_position() as usize;
+            match event {
+                Event::Start(_) | Event::Empty(_) => {
+                    let empty = matches!(event, Event::Empty(_));
+                    let raw = &self.text[before..after];
+                    let (name, attributes) = parse_tag(raw, before)?;
+                    let mut scope = scopes.last().cloned().unwrap_or_default();
+                    for a in &attributes {
+                        if a.name == "xmlns" {
+                            scope.push(Binding { prefix: String::new(), uri: unescape(&a.value) });
+                        } else if let Some(p) = a.name.strip_prefix("xmlns:") {
+                            scope.push(Binding { prefix: p.into(), uri: unescape(&a.value) });
+                        }
+                    }
+                    let (uri, local) = resolve(&scope, &name);
+                    let parent_description = open.last().and_then(|(d, _)| *d);
+                    let mut this_description = None;
+                    let mut property_start = None;
+                    if uri == RDF && local == "RDF" && scan.rdf_start.is_none() {
+                        scan.rdf_start = Some((before, after));
+                    }
+                    if uri == RDF && local == "Description" {
+                        scan.descriptions.push(Description { start: (before, after), empty, tag: name.clone(), scope: scope.clone(), attributes: attributes.clone() });
+                        let index = scan.descriptions.len() - 1;
+                        this_description = Some(index);
+                        if let Some((want_uri, want_name)) = wanted {
+                            for a in attributes.iter().filter(|a| !a.name.starts_with("xmlns")) {
+                                let (au, al) = resolve_attribute(&scope, &a.name);
+                                if au == want_uri && al == want_name {
+                                    scan.found.push(Found::Attribute { span: a.span });
+                                }
+                            }
+                        }
+                    } else if parent_description.is_some() {
+                        if let Some((want_uri, want_name)) = wanted {
+                            if uri == want_uri && local == want_name {
+                                let from = with_space_before(&self.text, before);
+                                if empty {
+                                    scan.found.push(Found::Element { span: (from, after) });
+                                } else {
+                                    property_start = Some(from);
+                                }
+                            }
+                        }
+                    }
+                    if !empty {
+                        scopes.push(scope);
+                        open.push((this_description, property_start));
+                    }
+                }
+                Event::End(_) => {
+                    scopes.pop();
+                    if let Some((_, Some(from))) = open.pop() {
+                        scan.found.push(Found::Element { span: (from, after) });
+                    }
+                }
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+        scan.found.sort_by_key(|f| found_span(f).0);
+        Ok(scan)
+    }
+}
+
+impl Default for Packet {
+    fn default() -> Self {
+        Packet::new()
+    }
+}
+
+fn found_span(found: &Found) -> (usize, usize) {
+    match found {
+        Found::Attribute { span } | Found::Element { span } => *span,
+    }
+}
+
+/// The description whose element holds the text at `at`.
+fn description_holding(scan: &Scan, at: usize) -> Option<usize> {
+    scan.descriptions.iter().rposition(|d| d.start.0 <= at)
+}
+
+/// A start tag's name and attributes, read from its text, `<` to `>`; `offset` is where it begins.
+fn parse_tag(raw: &str, offset: usize) -> Result<(String, Vec<Attribute>), String> {
+    let bytes = raw.as_bytes();
+    let mut i = 1;
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' && bytes[i] != b'/' {
+        i += 1;
+    }
+    let name = raw[1..i].to_string();
+    let mut attributes = Vec::new();
+    loop {
+        let space_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] == b'>' || bytes[i] == b'/' {
+            break;
+        }
+        let name_start = i;
+        while i < bytes.len() && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let attribute_name = raw[name_start..i].to_string();
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'=') {
+            i += 1;
+        }
+        let quote = *bytes.get(i).ok_or("an attribute without a value")?;
+        if quote != b'"' && quote != b'\'' {
+            return Err(format!("an attribute without quotes in {name}"));
+        }
+        let value_start = i + 1;
+        let value_end = raw[value_start..].find(quote as char).ok_or("an attribute's value without its end")? + value_start;
+        i = value_end + 1;
+        attributes.push(Attribute { name: attribute_name, value: raw[value_start..value_end].to_string(), span: (offset + space_start, offset + i) });
+    }
+    Ok((name, attributes))
+}
+
+/// An element's namespace and local name: its prefix's binding, or the default namespace's.
+fn resolve(scope: &[Binding], name: &str) -> (String, String) {
+    let (prefix, local) = name.split_once(':').unwrap_or(("", name));
+    let uri = scope.iter().rev().find(|b| b.prefix == prefix).map(|b| b.uri.clone()).unwrap_or_default();
+    (uri, local.to_string())
+}
+
+/// An attribute's namespace and local name: an attribute without a prefix has no namespace.
+fn resolve_attribute(scope: &[Binding], name: &str) -> (String, String) {
+    match name.split_once(':') {
+        Some(_) => resolve(scope, name),
+        None => (String::new(), name.to_string()),
+    }
+}
+
+fn tag_name(tag: &str) -> &str {
+    let rest = &tag[1..];
+    let end = rest.find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/').unwrap_or(rest.len());
+    &rest[..end]
+}
+
+fn prefix_of(name: &str) -> &str {
+    name.split_once(':').map_or("", |(p, _)| p)
+}
+
+/// From `at` back over the white space before it, so that a cut leaves no blank line.
+fn with_space_before(text: &str, at: usize) -> usize {
+    let trimmed = text[..at].trim_end_matches([' ', '\t', '\n', '\r']);
+    trimmed.len()
+}
+
+/// The white space that begins the line holding `at`.
+fn line_indent(text: &str, at: usize) -> String {
+    let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    text[line_start..].chars().take_while(|c| *c == ' ' || *c == '\t').collect()
+}
+
+/// How the description's children are indented: as its first child element, else one space more
+/// than the description.
+fn element_indent(text: &str, description: &Description) -> String {
+    let after = &text[description.start.1..];
+    if !description.empty {
+        if let Some(line) = after.strip_prefix('\n').or_else(|| after.strip_prefix("\r\n")) {
+            let indent: String = line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+            if line[indent.len()..].starts_with('<') && !line[indent.len()..].starts_with("</") {
+                return indent;
+            }
+        }
+    }
+    format!("{} ", line_indent(text, description.start.0))
+}
+
+/// How a new attribute begins: as the description's last attribute does, on its own line or not.
+fn attribute_indent(text: &str, description: &Description) -> String {
+    match description.attributes.last() {
+        Some(a) => {
+            let space = &text[a.span.0..a.span.1];
+            let leading: String = space.chars().take_while(|c| c.is_whitespace()).collect();
+            if leading.is_empty() { " ".into() } else { leading }
+        }
+        None => " ".into(),
+    }
+}
+
+/// A property as an element, its lines indented under `indent`.
+fn element_text(qname: &str, rdf: &str, value: &Value, indent: &str) -> String {
+    let list = |kind: &str, items: &[String]| {
+        let mut s = format!("<{qname}>\n{indent} <{rdf}:{kind}>\n");
+        for item in items {
+            s.push_str(&format!("{indent}  <{rdf}:li>{}</{rdf}:li>\n", escape(item)));
+        }
+        s.push_str(&format!("{indent} </{rdf}:{kind}>\n{indent}</{qname}>"));
+        s
+    };
+    match value {
+        Value::Text(text) => format!("<{qname}>{}</{qname}>", escape(text)),
+        Value::Bag(items) => list("Bag", items),
+        Value::Seq(items) => list("Seq", items),
+        Value::Alt(text) => format!(
+            "<{qname}>\n{indent} <{rdf}:Alt>\n{indent}  <{rdf}:li xml:lang=\"x-default\">{}</{rdf}:li>\n{indent} </{rdf}:Alt>\n{indent}</{qname}>",
+            escape(text)
+        ),
+    }
+}
+
+/// Text as XML writes it, in an element or a double-quoted attribute.
+pub fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+fn unescape(text: &str) -> String {
+    text.replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xmp_toolkit::{FromStrOptions, XmpMeta};
+
+    const XMP: &str = "http://ns.adobe.com/xap/1.0/";
+    const DC: &str = "http://purl.org/dc/elements/1.1/";
+    const TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
+
+    /// A sidecar from another app, with aliases the toolkit would merge, an element-form rating
+    /// under another prefix, and a property PhotoMatch never touches.
+    const OTHER: &str = r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:ap="http://ns.adobe.com/xap/1.0/"
+    xmlns:tiff="http://ns.adobe.com/tiff/1.0/"
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:c1="http://example.com/c1/"
+   tiff:Artist="Bob" c1:Kept="untouched &amp; whole">
+   <ap:Rating>2</ap:Rating>
+   <dc:creator><rdf:Seq><rdf:li>Alice</rdf:li></rdf:Seq></dc:creator>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"#;
+
+    fn read(text: &str) -> XmpMeta {
+        XmpMeta::from_str_with_options(text, FromStrOptions::default().require_xmp_meta()).unwrap()
+    }
+
+    #[test]
+    fn a_value_changes_in_its_place_and_nothing_else_does() {
+        let mut p = Packet::parse(OTHER.into()).unwrap();
+        p.set(XMP, "xmp", "Rating", &Value::Text("4".into())).unwrap();
+        let text = p.text();
+        assert!(text.contains("tiff:Artist=\"Bob\"") && text.contains("c1:Kept=\"untouched &amp; whole\""), "{text}");
+        assert!(text.contains("<?xpacket begin") && text.contains("<?xpacket end=\"w\"?>"));
+        assert!(!text.contains("xmlns:xmp="), "the packet's own prefix is used, ap:\n{text}");
+        assert_eq!(read(text).property(XMP, "Rating").unwrap().value, "4");
+        // Every byte but the value's is as it was.
+        assert_eq!(text, OTHER.replace("<ap:Rating>2</ap:Rating>", "<ap:Rating>4</ap:Rating>"));
+    }
+
+    #[test]
+    fn an_alias_and_its_base_both_stay() {
+        let mut p = Packet::parse(OTHER.into()).unwrap();
+        p.set(XMP, "xmp", "Label", &Value::Text("Red".into())).unwrap();
+        let text = p.text();
+        assert!(text.contains("tiff:Artist=\"Bob\"") && text.contains("<rdf:li>Alice</rdf:li>"), "{text}");
+    }
+
+    #[test]
+    fn an_attribute_s_value_is_replaced_where_it_is() {
+        let mut p = Packet::parse(OTHER.into()).unwrap();
+        p.set(TIFF, "tiff", "Artist", &Value::Text("Carol <C> \"Q\"".into())).unwrap();
+        assert!(p.text().contains("tiff:Artist=\"Carol &lt;C&gt; &quot;Q&quot;\""), "{}", p.text());
+    }
+
+    #[test]
+    fn lists_and_texts_in_a_language_are_written_as_rdf_has_them() {
+        let mut p = Packet::parse(OTHER.into()).unwrap();
+        p.set(DC, "dc", "subject", &Value::Bag(vec!["Lisbon".into(), "Tram 28".into()])).unwrap();
+        p.set(DC, "dc", "title", &Value::Alt("A title".into())).unwrap();
+        p.set(DC, "dc", "creator", &Value::Seq(vec!["Dana".into()])).unwrap();
+        let meta = read(p.text());
+        let subjects: Vec<String> = meta.property_array(DC, "subject").map(|v| v.value).collect();
+        assert_eq!(subjects, ["Lisbon", "Tram 28"]);
+        assert_eq!(meta.localized_text(DC, "title", None, "x-default").unwrap().0.value, "A title");
+        let creators: Vec<String> = meta.property_array(DC, "creator").map(|v| v.value).collect();
+        assert_eq!(creators, ["Dana"], "the old creator replaced, not added to:\n{}", p.text());
+        assert!(p.text().contains("tiff:Artist=\"Bob\""));
+    }
+
+    #[test]
+    fn a_property_is_removed_wherever_it_is() {
+        let mut p = Packet::parse(OTHER.into()).unwrap();
+        p.remove(XMP, "Rating").unwrap();
+        p.remove(TIFF, "Artist").unwrap();
+        p.set(DC, "dc", "creator", &Value::Seq(vec![])).unwrap();
+        let text = p.text();
+        assert!(!text.contains("Rating") && !text.contains("Artist") && !text.contains("creator"), "{text}");
+        assert!(text.contains("c1:Kept"));
+        read(text);
+    }
+
+    #[test]
+    fn a_namespace_missing_is_declared_and_a_taken_prefix_is_not_reused() {
+        let mut p = Packet::parse(OTHER.replace("xmlns:c1=\"http://example.com/c1/\"", "xmlns:c1=\"http://example.com/c1/\" xmlns:lr=\"http://example.com/not-lightroom/\"")).unwrap();
+        p.set("http://ns.adobe.com/lightroom/1.0/", "lr", "hierarchicalSubject", &Value::Bag(vec!["Travel|Lisbon".into()])).unwrap();
+        let text = p.text();
+        assert!(text.contains("xmlns:lr2=\"http://ns.adobe.com/lightroom/1.0/\""), "{text}");
+        let meta = read(text);
+        assert_eq!(meta.property_array("http://ns.adobe.com/lightroom/1.0/", "hierarchicalSubject").map(|v| v.value).collect::<Vec<_>>(), ["Travel|Lisbon"]);
+    }
+
+    #[test]
+    fn a_new_packet_and_a_description_that_closes_itself_take_values() {
+        let mut p = Packet::new();
+        p.set(XMP, "xmp", "Rating", &Value::Text("5".into())).unwrap();
+        p.set(DC, "dc", "subject", &Value::Bag(vec!["One".into()])).unwrap();
+        let meta = read(p.text());
+        assert_eq!(meta.property(XMP, "Rating").unwrap().value, "5");
+        assert_eq!(meta.property_array(DC, "subject").map(|v| v.value).collect::<Vec<_>>(), ["One"]);
+    }
+
+    #[test]
+    fn a_packet_without_rdf_is_refused() {
+        assert!(Packet::parse("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>".into()).is_err());
+        assert!(Packet::parse("<not xml".into()).is_err());
+    }
+}
