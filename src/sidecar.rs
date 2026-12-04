@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
-use xmp_toolkit::{FromStrOptions, XmpDateTime, XmpMeta, xmp_gps, xmp_ns};
+use xmp_toolkit::{FromStrOptions, XmpDateTime, XmpErrorType, XmpMeta, xmp_gps, xmp_ns};
 
 use crate::xmp_text::{Packet, Value};
 
@@ -360,9 +360,16 @@ fn parse(path: &Path) -> Result<Option<XmpMeta>, SidecarError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(SidecarError::Disk(format!("can't read {}: {e}", path.display()))),
     };
-    XmpMeta::from_str_with_options(&text, FromStrOptions::default().require_xmp_meta())
-        .map(Some)
-        .map_err(|e| SidecarError::Damaged(format!("can't read {}, so it's left as it is ({})", path.display(), e.debug_message)))
+    match XmpMeta::from_str_with_options(&text, FromStrOptions::default().require_xmp_meta()) {
+        Ok(meta) => Ok(Some(meta)),
+        // The toolkit finds no `x:xmpmeta` in a packet with no property, as a sidecar is left when
+        // undo takes away the time a shift wrote into a new one: a packet still, by our own
+        // reading, so read as empty. Text that isn't one stays damaged.
+        Err(e) if e.error_type == XmpErrorType::XmpMetaElementMissing && Packet::parse(text.clone()).is_ok() => {
+            Ok(Some(XmpMeta::from_str_with_options(&text, FromStrOptions::default()).map_err(|e| SidecarError::Damaged(format!("can't read {}, so it's left as it is ({})", path.display(), e.debug_message)))?))
+        }
+        Err(e) => Err(SidecarError::Damaged(format!("can't read {}, so it's left as it is ({})", path.display(), e.debug_message))),
+    }
 }
 
 fn our_label(name: &str) -> Option<Label> {
@@ -664,6 +671,28 @@ mod tests {
 
         std::fs::write(&path, FLAT_KEYWORDS).unwrap();
         assert_eq!(read_with_tags(&path).unwrap().1, ["Beach".to_string(), "Summer 2025".to_string()], "dc:subject alone");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A time shifted into a new sidecar, then undone, leaves a packet with no property: it reads
+    /// as empty, takes the time again and a rating, and text that isn't XMP stays damaged.
+    #[test]
+    fn a_sidecar_left_with_no_property_reads_as_empty() {
+        let dir = folder("emptied");
+        let path = dir.join("DSC6.xmp");
+        let before = time_fields(&path).unwrap();
+        assert_eq!(before, TimeFields::default(), "no sidecar yet");
+        let after = with_time(&before, "2018-03-13 18:08:13", None, Some("+05:30"));
+        write_time_fields(&path, &after).unwrap();
+        write_time_fields(&path, &before).unwrap();
+        assert_eq!(time_fields(&path).unwrap(), before, "undone, it reads as empty");
+        assert_eq!(read_with_tags(&path).unwrap(), (Rating::default(), Vec::new()));
+        write_time_fields(&path, &after).unwrap();
+        assert_eq!(time_fields(&path).unwrap(), after, "and takes the time again");
+        write(&path, Rating { pick: Pick::Picked, stars: 2, label: Label::None }, &[]).unwrap();
+        assert_eq!(read_with_tags(&path).unwrap().0.stars, 2);
+        std::fs::write(&path, "not XMP").unwrap();
+        assert!(matches!(time_fields(&path), Err(SidecarError::Damaged(_))), "text that isn't XMP");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

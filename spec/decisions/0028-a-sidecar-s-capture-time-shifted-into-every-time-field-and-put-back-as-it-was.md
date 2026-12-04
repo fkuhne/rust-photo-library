@@ -23,6 +23,7 @@ PhotoMatch's plan step 6.5, its record 0095: Shift Time for RAW files, the new t
 
 - **Undo writes the fields back as they were,** absent ones removed.
 - **An edit and a rating never write one sidecar at once.**
+- **Undo can leave a sidecar with no property,** when the shift made it: Adobe's toolkit refuses such a packet (`XmpMetaElementMissing`), so `parse` reads it as empty when `xmp_text` finds a packet there (2026-12-04, found by PhotoMatch's self-check on its `nested` folder).
 
 ## Assumptions to verify
 
