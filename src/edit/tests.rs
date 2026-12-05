@@ -74,7 +74,7 @@ fn every_sample_jpeg_shifted_changes_only_its_times_and_undoes_byte_for_byte() {
         let dto = |d: &metadata::Details| d.fields.iter().find(|f| f.group == "ExifIFD" && f.name == "DateTimeOriginal").and_then(|f| f.value.as_str().map(str::to_string));
         let (t0, t1) = (dto(&was_read).unwrap(), dto(&metadata::read(&photo).unwrap()).unwrap());
         assert_eq!(time::exif(&t0, 90).unwrap(), t1, "{}", sample.display());
-        assert!(written.changes.iter().any(|c| c.name == "OffsetTimeOriginal" && c.after == "+05:30"), "{}: the zone", sample.display());
+        assert!(written.changes.iter().any(|c| c.name == "OffsetTimeOriginal" && c.after.as_deref() == Some("+05:30")), "{}: the zone", sample.display());
 
         if let (Some(before), Some(now)) = (tool_before, exiftool(&photo)) {
             for key in before.keys().chain(now.keys()) {
@@ -109,6 +109,108 @@ fn every_sample_jpeg_shifted_changes_only_its_times_and_undoes_byte_for_byte() {
         assert!(undo(&photo, &written.ticket, &journal).is_err(), "{}: a photo changed since is left", sample.display());
     }
     assert!(shifted >= 6, "{shifted} shifted");
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+/// What setting a JPEG's position may change, as ExifTool names it: its GPS details, the file's
+/// own dates and size, and the composite values worked out from them.
+fn may_change_place(tag: &str) -> bool {
+    tag.starts_with("System:") || tag.starts_with("Composite:") || tag.starts_with("GPS:") || tag.starts_with("XMP-exif:GPS")
+}
+
+/// Degrees from ExifTool's `-n` reading of a GPS coordinate, signed by its reference.
+fn signed(tool: &BTreeMap<String, Json>, key: &str, reference: &str) -> Option<f64> {
+    let v = tool.get(key)?.as_f64()?;
+    Some(if matches!(tool.get(reference).and_then(|r| r.as_str()), Some("S" | "W")) { -v.abs() } else { v })
+}
+
+#[test]
+fn every_sample_jpeg_placed_changes_only_its_position_and_undoes_byte_for_byte() {
+    let Some(dir) = samples() else {
+        eprintln!("no samples: the writer's sample checks skipped");
+        return;
+    };
+    let work = scratch("place");
+    let journal = Journal::open(work.join("journal")).unwrap();
+    let at = Position::new(-23.550520, -46.633309).unwrap();
+    let mut placed = 0;
+    for sample in jpegs(&dir) {
+        let photo = work.join(sample.file_name().unwrap());
+        std::fs::copy(&sample, &photo).unwrap();
+        let original = std::fs::read(&photo).unwrap();
+        let tool_before = exiftool(&photo);
+        let written = set_jpeg_position(&photo, at, &journal).unwrap_or_else(|e| panic!("{}: {e}", sample.display()));
+        placed += 1;
+        let after = std::fs::read(&photo).unwrap();
+        assert_eq!(jpeg::parse(&original).unwrap().tail, jpeg::parse(&after).unwrap().tail, "{}: the image data", sample.display());
+        let read = crate::photo::PhotoReader::read(&crate::image_file::ImageFileReader, &photo, crate::photo::Want::AtLeast(64)).unwrap();
+        let p = read.info.position.unwrap_or_else(|| panic!("{}: a position read", sample.display()));
+        assert!((p.latitude - at.latitude).abs() < 1e-6 && (p.longitude - at.longitude).abs() < 1e-6, "{}: {p:?}", sample.display());
+        assert!(written.changes.iter().any(|c| c.name == "GPSAltitude" && c.after.is_none()) == tool_before.as_ref().is_some_and(|t| t.contains_key("GPS:GPSAltitude")), "{}: the altitude removed where there was one", sample.display());
+
+        if let (Some(before), Some(now)) = (tool_before, exiftool(&photo)) {
+            for key in before.keys().chain(now.keys()) {
+                if key.ends_with(":MPImageStart") {
+                    let (was, is) = (before[key].as_u64().unwrap(), now[key].as_u64().unwrap());
+                    if was != 0 {
+                        assert_eq!(is as i64 - was as i64, after.len() as i64 - original.len() as i64, "{}: {key}", sample.display());
+                        assert_eq!(&after[is as usize..is as usize + 2], [0xFF, 0xD8], "{}: {key} points at a JPEG", sample.display());
+                    }
+                    continue;
+                }
+                if !may_change_place(key) {
+                    assert_eq!(before.get(key), now.get(key), "{}: ExifTool reads {key} changed", sample.display());
+                }
+            }
+            for kept in ["GPS:GPSImgDirection", "GPS:GPSDateStamp", "GPS:GPSTimeStamp", "GPS:GPSSpeed"] {
+                assert_eq!(before.get(kept), now.get(kept), "{}: {kept} kept", sample.display());
+            }
+            let (lat, lon) = (signed(&now, "GPS:GPSLatitude", "GPS:GPSLatitudeRef").unwrap(), signed(&now, "GPS:GPSLongitude", "GPS:GPSLongitudeRef").unwrap());
+            assert!((lat - at.latitude).abs() < 1e-6 && (lon - at.longitude).abs() < 1e-6, "{}: ExifTool reads {lat}, {lon}", sample.display());
+            assert!(!now.contains_key("GPS:GPSAltitude") && !now.contains_key("XMP-exif:GPSAltitude"), "{}: no altitude", sample.display());
+            if before.contains_key("XMP-exif:GPSLatitude") {
+                assert!((now["XMP-exif:GPSLatitude"].as_f64().unwrap() - at.latitude).abs() < 1e-6, "{}: XMP's latitude", sample.display());
+            }
+            assert!(!now.contains_key("ExifTool:Warning") || before.contains_key("ExifTool:Warning"), "{}: ExifTool warns {:?}", sample.display(), now.get("ExifTool:Warning"));
+        }
+
+        undo(&photo, &written.ticket, &journal).unwrap();
+        assert_eq!(std::fs::read(&photo).unwrap(), original, "{}: undone byte for byte", sample.display());
+        redo(&photo, &written.ticket, &journal).unwrap();
+        assert_eq!(std::fs::read(&photo).unwrap(), after, "{}: redone", sample.display());
+    }
+    assert!(placed >= 8, "{placed} placed");
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+/// A JPEG with no EXIF at all, as ExifTool's `-all=` leaves one: an EXIF block made for its
+/// position, after its JFIF segment, and nothing else changed.
+#[test]
+fn a_jpeg_with_no_exif_gets_one_for_its_position() {
+    let Some(dir) = samples() else { return };
+    let Some(sample) = jpegs(&dir).into_iter().find(|p| p.ends_with("Canon-EOS-400D.jpg")) else { return };
+    let work = scratch("no-exif");
+    let journal = Journal::open(work.join("journal")).unwrap();
+    let photo = work.join("bare.jpg");
+    let stripped = Command::new("exiftool").args(["-q", "-all=", "-o"]).arg(&photo).arg(&sample).status();
+    if !stripped.is_ok_and(|s| s.success()) {
+        eprintln!("no ExifTool: the bare JPEG check skipped");
+        return;
+    }
+    let original = std::fs::read(&photo).unwrap();
+    assert!(jpeg::parse(&original).unwrap().exif().is_none(), "no EXIF to start with");
+    let at = Position::new(51.5007, -0.1246).unwrap();
+    let written = set_jpeg_position(&photo, at, &journal).unwrap();
+    let after = jpeg::parse(&std::fs::read(&photo).unwrap()).unwrap();
+    let exif = after.exif().unwrap();
+    assert!(after.segments[..exif].iter().all(|s| s.marker == 0xE0), "after the JFIF segment");
+    let now = exiftool(&photo).unwrap();
+    assert!((signed(&now, "GPS:GPSLatitude", "GPS:GPSLatitudeRef").unwrap() - 51.5007).abs() < 1e-6);
+    assert!((signed(&now, "GPS:GPSLongitude", "GPS:GPSLongitudeRef").unwrap() + 0.1246).abs() < 1e-6);
+    assert_eq!(now.get("GPS:GPSVersionID").and_then(|v| v.as_str()), Some("2 3 0 0"));
+    assert!(!now.contains_key("ExifTool:Warning"), "{:?}", now.get("ExifTool:Warning"));
+    undo(&photo, &written.ticket, &journal).unwrap();
+    assert_eq!(std::fs::read(&photo).unwrap(), original);
     std::fs::remove_dir_all(work).unwrap();
 }
 

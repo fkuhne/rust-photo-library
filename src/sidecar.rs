@@ -239,9 +239,7 @@ pub struct TimeFields {
 
 /// The capture-time fields of the sidecar at `path`, as written; all `None` when there's none.
 pub fn time_fields(path: &Path) -> Result<TimeFields, SidecarError> {
-    let Some(_) = parse(path)? else { return Ok(TimeFields::default()) };
-    let text = std::fs::read_to_string(path).map_err(|e| SidecarError::Disk(format!("can't read {}: {e}", path.display())))?;
-    let packet = Packet::parse(text).map_err(|e| SidecarError::Damaged(format!("can't read {}, so it's left as it is ({e})", path.display())))?;
+    let Some(packet) = packet_of(path)? else { return Ok(TimeFields::default()) };
     Ok(TimeFields {
         original: packet.get(xmp_ns::EXIF, "DateTimeOriginal"),
         created: packet.get(PHOTOSHOP, "DateCreated"),
@@ -253,11 +251,7 @@ pub fn time_fields(path: &Path) -> Result<TimeFields, SidecarError> {
 /// Writes `fields` into the sidecar at `path`, each set or, where `None`, removed, all else kept; or
 /// makes one. A sidecar that can't be read is left as it is.
 pub fn write_time_fields(path: &Path, fields: &TimeFields) -> Result<Stamp, SidecarError> {
-    let mut packet = match parse(path)? {
-        Some(_) => Packet::parse(std::fs::read_to_string(path).map_err(|e| SidecarError::Disk(format!("can't read {}: {e}", path.display())))?)
-            .map_err(|e| SidecarError::Damaged(format!("can't read {}, so it's left as it is ({e})", path.display())))?,
-        None => Packet::new(),
-    };
+    let mut packet = packet_of(path)?.unwrap_or_else(Packet::new);
     let failed = |e: String| SidecarError::Disk(format!("can't set the time in {}: {e}", path.display()));
     for (uri, prefix, name, value) in [
         (xmp_ns::EXIF, "exif", "DateTimeOriginal", &fields.original),
@@ -272,6 +266,61 @@ pub fn write_time_fields(path: &Path, fields: &TimeFields) -> Result<Stamp, Side
     }
     write_durably(path, packet.text().as_bytes())?;
     Ok(stamp(path).ok_or_else(|| format!("{} is gone after writing it", path.display()))?)
+}
+
+/// The position fields of a sidecar, each as written, `None` where absent (record 0030): the
+/// latitude and longitude Lightroom Classic's Map module writes, and the altitude, which a new
+/// position removes, as it belonged to the old one. Kept whole for undo.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaceFields {
+    pub latitude: Option<String>,
+    pub longitude: Option<String>,
+    pub altitude: Option<String>,
+    pub altitude_ref: Option<String>,
+}
+
+/// The XMP fields `PlaceFields` holds, in its order.
+const PLACE_FIELDS: [&str; 4] = ["GPSLatitude", "GPSLongitude", "GPSAltitude", "GPSAltitudeRef"];
+
+/// The position fields of the sidecar at `path`, as written; all `None` when there's none.
+pub fn place_fields(path: &Path) -> Result<PlaceFields, SidecarError> {
+    let Some(packet) = packet_of(path)? else { return Ok(PlaceFields::default()) };
+    let [latitude, longitude, altitude, altitude_ref] = PLACE_FIELDS.map(|name| packet.get(xmp_ns::EXIF, name));
+    Ok(PlaceFields { latitude, longitude, altitude, altitude_ref })
+}
+
+/// Writes `fields` into the sidecar at `path`, each set or, where `None`, removed, all else kept; or
+/// makes one. A sidecar that can't be read is left as it is.
+pub fn write_place_fields(path: &Path, fields: &PlaceFields) -> Result<Stamp, SidecarError> {
+    let mut packet = packet_of(path)?.unwrap_or_else(Packet::new);
+    let failed = |e: String| SidecarError::Disk(format!("can't set the place in {}: {e}", path.display()));
+    for (name, value) in PLACE_FIELDS.iter().zip([&fields.latitude, &fields.longitude, &fields.altitude, &fields.altitude_ref]) {
+        match value {
+            Some(v) => packet.set(xmp_ns::EXIF, "exif", name, &Value::Text(v.clone())).map_err(failed)?,
+            None => packet.remove(xmp_ns::EXIF, name).map_err(failed)?,
+        }
+    }
+    write_durably(path, packet.text().as_bytes())?;
+    Ok(stamp(path).ok_or_else(|| format!("{} is gone after writing it", path.display()))?)
+}
+
+/// The fields of a position set at `at`: its latitude and longitude, no altitude.
+pub fn with_position(at: Position) -> PlaceFields {
+    PlaceFields {
+        latitude: Some(crate::gps::xmp_coordinate(at.latitude, 'N', 'S')),
+        longitude: Some(crate::gps::xmp_coordinate(at.longitude, 'E', 'W')),
+        altitude: None,
+        altitude_ref: None,
+    }
+}
+
+/// The sidecar at `path` as text to edit, none if it isn't there; one that can't be read is an
+/// error, so that it's left as it is.
+fn packet_of(path: &Path) -> Result<Option<Packet>, SidecarError> {
+    let Some(_) = parse(path)? else { return Ok(None) };
+    let text = std::fs::read_to_string(path).map_err(|e| SidecarError::Disk(format!("can't read {}: {e}", path.display())))?;
+    Packet::parse(text).map(Some).map_err(|e| SidecarError::Damaged(format!("can't read {}, so it's left as it is ({e})", path.display())))
 }
 
 /// `fields` with the capture time set to `time`, `YYYY-MM-DD HH:MM:SS`, with `fraction` and `zone`
@@ -427,6 +476,30 @@ mod tests {
         assert!(text.contains("tiff:Artist=\"Bob\"") && text.contains("exif:DateTimeDigitized=\"2024-10-08T09:09:25\"") && text.contains("<rdf:li>Alice</rdf:li>"), "{text}");
         let (rating, tags) = read_with_tags(&path).unwrap();
         assert_eq!((rating, tags), (Rating { pick: Pick::Picked, stars: 3, label: Label::Blue }, vec!["Travel > Lisbon".to_string()]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_position_is_set_in_a_sidecar_its_altitude_removed_and_put_back() {
+        let dir = folder("place");
+        let photo = dir.join("DSC8.ARW");
+        let path = path_for(&photo);
+        // As Lightroom's Map module writes one, with an altitude and a rating beside it.
+        std::fs::write(&path, r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" exif:GPSLatitude="38,43.338N" exif:GPSLongitude="9,8.358W" exif:GPSAltitude="45/1" exif:GPSAltitudeRef="0" xmp:Rating="3"/></rdf:RDF></x:xmpmeta>"#).unwrap();
+        let before = place_fields(&path).unwrap();
+        assert_eq!((before.latitude.as_deref(), before.altitude.as_deref()), (Some("38,43.338N"), Some("45/1")));
+        let after = with_position(Position::new(-23.5505, -46.6333).unwrap());
+        write_place_fields(&path, &after).unwrap();
+        let at = position(&photo).unwrap();
+        assert!((at.latitude + 23.5505).abs() < 1e-7 && (at.longitude + 46.6333).abs() < 1e-7, "{at:?}");
+        assert_eq!(place_fields(&path).unwrap(), after, "the altitude gone");
+        assert_eq!(read(&path).unwrap().stars, 3, "the rating kept");
+        write_place_fields(&path, &before).unwrap();
+        assert_eq!(place_fields(&path).unwrap(), before, "put back");
+        // Into a sidecar that isn't there: one made.
+        let fresh = path_for(&dir.join("DSC9.ARW"));
+        write_place_fields(&fresh, &after).unwrap();
+        assert!(position(&dir.join("DSC9.ARW")).is_some());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

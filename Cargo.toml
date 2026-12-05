@@ -60,5 +60,9 @@ windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_
 name = "place_of"
 required-features = ["places"]
 
+[[example]]
+name = "set_place"
+required-features = ["places"]
+
 [workspace]
 members = ["vendor/rsraw", "vendor/rsraw-sys"]

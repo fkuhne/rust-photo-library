@@ -102,13 +102,14 @@ impl Jpeg {
     }
 }
 
-/// An error if a segment after the Multi-Picture one changed its size: the second image's place
-/// is counted from that segment, and would no longer be right. Those before it move it with the
-/// image, and change nothing.
+/// An error if the segments after the Multi-Picture one changed their size, or it changed: the
+/// second image's place is counted from that segment, and would no longer be right. Those before it
+/// move it with the image, and change nothing.
 pub(crate) fn mpf_kept(before: &Jpeg, after: &Jpeg) -> Result<(), String> {
-    let Some(mpf) = before.mpf() else { return Ok(()) };
-    let moved = before.segments.iter().zip(&after.segments).skip(mpf + 1).any(|(a, b)| a.data.len() != b.data.len());
-    if moved || before.segments.len() != after.segments.len() {
+    let Some(was) = before.mpf() else { return Ok(()) };
+    let is = after.mpf().ok_or("would lose its second image's directory")?;
+    let after_it = |jpeg: &Jpeg, at: usize| jpeg.segments[at + 1..].iter().map(|s| s.data.len() + 4).sum::<usize>();
+    if before.segments[was] != after.segments[is] || after_it(before, was) != after_it(after, is) {
         return Err("keeps a second image whose place would move; PhotoMatch doesn't write that layout yet".into());
     }
     Ok(())

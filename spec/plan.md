@@ -109,4 +109,8 @@ The work, as small steps in order. Each step names the decision records it depen
 
   Done on 2026-12-04: `edit`, with its EXIF, XMP and IPTC editors, MD5, the checks, the replacing on each system and the journal; `examples/shift_jpeg.rs`; 145 tests pass, every sample JPEG read by ExifTool after.
 
+- [x] 2.25 A position set in a sidecar or a JPEG, towns found by name and positions read as pasted, for PhotoMatch's plan step 6.7 ([0030](decisions/0030-a-position-set-in-a-sidecar-or-a-jpeg-its-altitude-removed-towns-found-by-name-and-positions-read-as-pasted.md)).
+
+  Done on 2026-12-05: `gps`, `sidecar::place_fields`, `with_position` and `write_place_fields`, `edit::set_jpeg_position`, `places::search`; the writer's checks made general; `examples/set_place.rs`; 155 tests pass, every sample JPEG read by ExifTool after.
+
 - [ ] 2.2 PhotoDev on the library: its `library` module, `folder.rs` and `vendor` removed, its `edited` flag set after the library's listing, in PhotoDev's repository, with a record there that supersedes its 0008 for this code. Its tests, self-checks and originals test pass. Flips [0003](decisions/0003-private-now-written-so-it-can-be-opened.md) to Accepted, once every licence is listed.

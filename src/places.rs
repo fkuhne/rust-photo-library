@@ -188,9 +188,138 @@ pub fn place_of(at: Position) -> Option<Place> {
     Some(Place { town: town.map(|t| places.name(t).to_string()), region, country })
 }
 
+/// A town found by its name: where it is, and its region and country, in English.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Found {
+    pub name: String,
+    pub region: Option<String>,
+    pub country: String,
+    pub position: Position,
+    pub people: u32,
+}
+
+/// Text as the search compares it: lower case, the accents of Latin letters taken off, so that
+/// "sao paulo" finds São Paulo and "zurich" Zürich.
+pub fn fold(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let plain = match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'Ā' | 'Ă' | 'Ą' => "a",
+            'ç' | 'ć' | 'č' | 'ĉ' | 'ċ' | 'Ç' | 'Ć' | 'Č' => "c",
+            'ď' | 'đ' | 'ð' | 'Ď' | 'Đ' | 'Ð' => "d",
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ė' | 'ę' | 'ě' | 'È' | 'É' | 'Ê' | 'Ë' | 'Ē' | 'Ė' | 'Ę' | 'Ě' => "e",
+            'ğ' | 'ģ' | 'Ğ' | 'Ģ' => "g",
+            'ì' | 'í' | 'î' | 'ï' | 'ī' | 'į' | 'ı' | 'Ì' | 'Í' | 'Î' | 'Ï' | 'Ī' | 'Į' | 'İ' => "i",
+            'ķ' | 'Ķ' => "k",
+            'ł' | 'ľ' | 'ļ' | 'ĺ' | 'Ł' | 'Ľ' | 'Ļ' | 'Ĺ' => "l",
+            'ñ' | 'ń' | 'ň' | 'ņ' | 'Ñ' | 'Ń' | 'Ň' | 'Ņ' => "n",
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ő' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' | 'Ō' | 'Ő' => "o",
+            'ř' | 'ŕ' | 'Ř' | 'Ŕ' => "r",
+            'ś' | 'š' | 'ş' | 'ș' | 'Ś' | 'Š' | 'Ş' | 'Ș' => "s",
+            'ť' | 'ţ' | 'ț' | 'Ť' | 'Ţ' | 'Ț' => "t",
+            'ù' | 'ú' | 'û' | 'ü' | 'ū' | 'ů' | 'ű' | 'ų' | 'Ù' | 'Ú' | 'Û' | 'Ü' | 'Ū' | 'Ů' | 'Ű' | 'Ų' => "u",
+            'ý' | 'ÿ' | 'Ý' | 'Ÿ' => "y",
+            'ź' | 'ż' | 'ž' | 'Ź' | 'Ż' | 'Ž' => "z",
+            'ß' => "ss",
+            'æ' | 'Æ' => "ae",
+            'œ' | 'Œ' => "oe",
+            'þ' | 'Þ' => "th",
+            '’' | '‘' | '`' => "'",
+            _ => {
+                out.extend(c.to_lowercase());
+                continue;
+            }
+        };
+        out.push_str(plain);
+    }
+    out
+}
+
+/// The towns' names folded, in the order of `Places::towns`, made at the first search.
+fn folded() -> &'static Vec<String> {
+    static FOLDED: OnceLock<Vec<String>> = OnceLock::new();
+    FOLDED.get_or_init(|| {
+        let places = places();
+        places.towns.iter().map(|t| fold(places.name(t))).collect()
+    })
+}
+
+/// Up to `limit` towns whose name matches `query`, as a photographer types one: its name whole
+/// first, then a name or a word in it that starts so, each the largest first. After a comma, words that must
+/// start a word of its region or country: "Springfield, Illinois", "Cordoba, Spain". Nothing for
+/// fewer than two letters. A town listed twice under one name, region and country is found once.
+pub fn search(query: &str, limit: usize) -> Vec<Found> {
+    let query = fold(query);
+    let (name, qualifier) = query.split_once(',').unwrap_or((&query, ""));
+    let name = name.trim();
+    if name.chars().count() < 2 {
+        return Vec::new();
+    }
+    let words: Vec<&str> = qualifier.split_whitespace().collect();
+    let places = places();
+    let folded = folded();
+    let starts_word = |text: &str, word: &str| text.split(|c: char| !c.is_alphanumeric() && c != '\'').any(|w| w.starts_with(word));
+    let mut found: Vec<(u8, &Town)> = places
+        .towns
+        .iter()
+        .zip(folded)
+        .filter_map(|(town, folded)| {
+            let rank = if folded == name {
+                0
+            } else if folded.starts_with(name) || (folded.contains(name) && starts_word(folded, name)) {
+                1
+            } else {
+                return None;
+            };
+            Some((rank, town))
+        })
+        .filter(|(_, town)| {
+            words.is_empty() || {
+                let region = (town.region != NO_REGION).then(|| fold(&places.regions[town.region as usize])).unwrap_or_default();
+                let country = places.countries.get(&town.country).map(|c| fold(c)).unwrap_or_default();
+                let code = String::from_utf8_lossy(&town.country).to_lowercase();
+                words.iter().all(|w| starts_word(&region, w) || starts_word(&country, w) || code == *w)
+            }
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.people.cmp(&a.1.people)));
+    let mut out: Vec<Found> = Vec::new();
+    for (_, town) in found {
+        let country = places.countries.get(&town.country).cloned().unwrap_or_else(|| String::from_utf8_lossy(&town.country).into_owned());
+        let region = (town.region != NO_REGION).then(|| places.regions[town.region as usize].clone());
+        let name = places.name(town).to_string();
+        if out.iter().any(|f| f.name == name && f.region == region && f.country == country) {
+            continue;
+        }
+        let Some(position) = Position::new(town.latitude as f64, town.longitude as f64) else { continue };
+        out.push(Found { name, region, country, position, people: town.people });
+        if out.len() == limit {
+            break;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn towns_are_found_by_name_the_largest_first() {
+        let names = |q: &str| search(q, 5).into_iter().map(|f| format!("{}, {}", f.name, f.country)).collect::<Vec<_>>();
+        assert_eq!(names("Paris").first().map(String::as_str), Some("Paris, France"), "{:?}", names("Paris"));
+        assert_eq!(names("sao paulo").first().map(String::as_str), Some("São Paulo, Brazil"), "accents folded");
+        assert_eq!(names("zurich").first().map(String::as_str), Some("Zürich, Switzerland"));
+        assert!(names("Paris, Texas").iter().all(|n| n.ends_with("United States")) && !names("Paris, Texas").is_empty(), "{:?}", names("Paris, Texas"));
+        let york = search("York", 8);
+        assert!(york.iter().any(|f| f.name == "New York City"), "the start of a word: {york:?}");
+        assert!(york.iter().position(|f| f.name == "York").unwrap() < york.iter().position(|f| f.name == "New York City").unwrap(), "the name whole first");
+        assert!(search("P", 5).is_empty(), "one letter");
+        assert!(search("Xqzvw", 5).is_empty());
+        let lisbon = &search("Lisbon", 1)[0];
+        assert_eq!(place_of(lisbon.position).and_then(|p| p.town).as_deref(), Some("Lisbon"), "a town found is named back the same");
+    }
 
     fn at(latitude: f64, longitude: f64) -> Place {
         place_of(Position::new(latitude, longitude).unwrap()).expect("a place")

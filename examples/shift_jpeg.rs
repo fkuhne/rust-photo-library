@@ -27,7 +27,7 @@ fn main() {
             Ok(written) => {
                 done += 1;
                 bytes += std::fs::metadata(photo).map(|m| m.len()).unwrap_or(0);
-                let changed: Vec<String> = written.changes.iter().map(|c| format!("{}:{} {} → {}", c.group, c.name, c.before.as_deref().unwrap_or("none"), c.after)).collect();
+                let changed: Vec<String> = written.changes.iter().map(|c| format!("{}:{} {} → {}", c.group, c.name, c.before.as_deref().unwrap_or("none"), c.after.as_deref().unwrap_or("removed"))).collect();
                 println!("{}: {} ms; {}", photo.file_name().unwrap().to_string_lossy(), one.elapsed().as_millis(), changed.join("; "));
             }
             Err(e) => println!("{}: not written: {e}", photo.file_name().unwrap().to_string_lossy()),

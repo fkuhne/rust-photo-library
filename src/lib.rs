@@ -22,10 +22,12 @@ pub mod drive;
 /// A photo's details written into its file, JPEG first, checked, then put in its place, with undo
 /// from a journal (record 0029).
 pub mod edit;
-/// Writing a file atomically and durably, through a temporary file.
 /// Where a photo is sharp, as focus peaking marks it (record 0018).
 pub mod focus;
+/// Writing a file atomically and durably, through a temporary file.
 pub mod files;
+/// A position as text: written as XMP and EXIF have it, read as photographers paste it (record 0030).
+pub mod gps;
 /// A folder's photos, with its subfolders, and what in it couldn't be opened (record 0007).
 pub mod folder;
 /// Image files through the `image` crate, with their EXIF (PhotoMatch's record 0010).

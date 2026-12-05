@@ -8,7 +8,7 @@
 /// The most a block holds in one APP1 segment: 65,533 bytes less "Exif\0\0".
 pub(crate) const MAX_BLOCK: usize = 65_533 - 6;
 
-/// The directories edited; GPS's for PhotoMatch's step 6.7, a place set.
+/// The directories edited: Exif's for a time, GPS's for a place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
 pub(crate) enum Dir {
@@ -20,8 +20,10 @@ pub(crate) enum Dir {
 /// IFD0's entries pointing to the Exif and GPS directories.
 const EXIF_POINTER: u16 = 0x8769;
 const GPS_POINTER: u16 = 0x8825;
+const BYTE: u16 = 1;
 const ASCII: u16 = 2;
 const LONG: u16 = 4;
+const RATIONAL: u16 = 5;
 
 pub(crate) struct Block {
     pub bytes: Vec<u8>,
@@ -137,6 +139,37 @@ impl Block {
         self.set(d, tag, ASCII, count, &value)
     }
 
+    /// Unsigned rationals, as numerators over denominators; none if the block hasn't them.
+    pub(crate) fn rationals(&self, d: Dir, tag: u16) -> Option<Vec<(u32, u32)>> {
+        let entry = self.find(self.dir_at(d)?, tag)?;
+        if self.u16(entry + 2) != RATIONAL {
+            return None;
+        }
+        let (at, len) = self.value_of(entry)?;
+        Some((at..at + len).step_by(8).map(|i| (self.u32(i), self.u32(i + 4))).collect())
+    }
+
+    /// Sets unsigned rationals, as GPS's latitude and longitude, the directory made if needed.
+    pub(crate) fn set_rationals(&mut self, d: Dir, tag: u16, values: &[(u32, u32)]) -> Result<(), String> {
+        let value: Vec<u8> = values.iter().flat_map(|&(n, den)| [self.u32_bytes(n), self.u32_bytes(den)].concat()).collect();
+        self.set(d, tag, RATIONAL, values.len() as u32, &value)
+    }
+
+    /// Bytes, as GPS's version; none if the block hasn't them.
+    pub(crate) fn bytes_of(&self, d: Dir, tag: u16) -> Option<Vec<u8>> {
+        let entry = self.find(self.dir_at(d)?, tag)?;
+        if self.u16(entry + 2) != BYTE {
+            return None;
+        }
+        let (at, len) = self.value_of(entry)?;
+        Some(self.bytes[at..at + len].to_vec())
+    }
+
+    /// Sets bytes, the directory made if needed.
+    pub(crate) fn set_bytes(&mut self, d: Dir, tag: u16, values: &[u8]) -> Result<(), String> {
+        self.set(d, tag, BYTE, values.len() as u32, values)
+    }
+
     fn set(&mut self, d: Dir, tag: u16, kind: u16, count: u32, value: &[u8]) -> Result<(), String> {
         let dir = match self.dir_at(d) {
             Some(at) => at,
@@ -177,9 +210,7 @@ impl Block {
         self.fits()
     }
 
-    /// Takes an entry out of a directory; whether it was there: for PhotoMatch's step 6.10, a
-    /// place removed.
-    #[allow(dead_code)]
+    /// Takes an entry out of a directory; whether it was there.
     pub(crate) fn remove(&mut self, d: Dir, tag: u16) -> Result<bool, String> {
         let Some(dir) = self.dir_at(d) else { return Ok(false) };
         if self.find(dir, tag).is_none() {
@@ -330,6 +361,14 @@ mod tests {
             assert_eq!(b.ascii(Dir::Exif, 0x9003).as_deref(), Some("2017:05:07 20:04:33"), "IFD0 written again keeps its pointer to Exif");
             let ifd0 = b.ifd0();
             assert_eq!(b.u32(ifd0 + 2 + b.u16(ifd0) as usize * 12), 0x1234, "and its next pointer");
+
+            b.set_rationals(Dir::Gps, 0x0002, &[(37, 1), (48, 1), (294_000, 10_000)]).unwrap();
+            assert_eq!(b.rationals(Dir::Gps, 0x0002), Some(vec![(37, 1), (48, 1), (294_000, 10_000)]));
+            b.set_rationals(Dir::Gps, 0x0002, &[(38, 1), (0, 1), (5, 10_000)]).unwrap();
+            assert_eq!(b.rationals(Dir::Gps, 0x0002), Some(vec![(38, 1), (0, 1), (5, 10_000)]), "in its own room");
+            b.set_bytes(Dir::Gps, 0x0000, &[2, 3, 0, 0]).unwrap();
+            assert_eq!(b.bytes_of(Dir::Gps, 0x0000), Some(vec![2, 3, 0, 0]), "four bytes, in the entry");
+            assert_eq!(b.ascii(Dir::Gps, 0x001D).as_deref(), Some("2017:05:07"), "the GPS directory keeps its other entries");
 
             assert!(b.remove(Dir::Exif, 0x9011).unwrap());
             assert_eq!(b.ascii(Dir::Exif, 0x9011), None);
