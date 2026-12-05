@@ -72,6 +72,9 @@ pub enum Problem {
     NotMovedBack { photo: String, cause: String },
     /// A photo's files can't be renamed, and keep their names (record 0017).
     NotRenamed { photo: String, cause: String },
+    /// A photo's details can't be written into its file, or put back, and the file is left as it
+    /// was (record 0029).
+    NotEdited { photo: String, cause: String },
     /// An answer for a folder that has since closed: nothing to show.
     Stale,
     /// Anything that shouldn't happen.
@@ -106,7 +109,8 @@ impl Problem {
             | Problem::NotMoved { cause, .. }
             | Problem::NotCopied { cause, .. }
             | Problem::NotMovedBack { cause, .. }
-            | Problem::NotRenamed { cause, .. } => cause.clone(),
+            | Problem::NotRenamed { cause, .. }
+            | Problem::NotEdited { cause, .. } => cause.clone(),
             Problem::PhotoGone { cause }
             | Problem::PhotoNotAllowed { cause }
             | Problem::Damaged { cause }

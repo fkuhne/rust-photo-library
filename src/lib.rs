@@ -19,6 +19,9 @@ pub mod clipping;
 /// How the shutter was released, one frame or continuously, and the time's milliseconds, for an
 /// app to find bursts (record 0023).
 pub mod drive;
+/// A photo's details written into its file, JPEG first, checked, then put in its place, with undo
+/// from a journal (record 0029).
+pub mod edit;
 /// Writing a file atomically and durably, through a temporary file.
 /// Where a photo is sharp, as focus peaking marks it (record 0018).
 pub mod focus;

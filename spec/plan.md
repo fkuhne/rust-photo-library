@@ -105,4 +105,8 @@ The work, as small steps in order. Each step names the decision records it depen
 
   Done on 2026-12-04: `time_fields`, `with_time`, `write_time_fields`, `shift_time`, `Packet::get`, `Ratings::edit_sidecar`; 134 tests pass, 3 new.
 
+- [x] 2.24 A JPEG's capture time written into the file, for PhotoMatch's plan step 6.6 ([0029](decisions/0029-a-jpeg-s-details-written-into-the-file-edited-where-they-lie-checked-then-put-in-its-place-undone-from-a-journal.md)).
+
+  Done on 2026-12-04: `edit`, with its EXIF, XMP and IPTC editors, MD5, the checks, the replacing on each system and the journal; `examples/shift_jpeg.rs`; 145 tests pass, every sample JPEG read by ExifTool after.
+
 - [ ] 2.2 PhotoDev on the library: its `library` module, `folder.rs` and `vendor` removed, its `edited` flag set after the library's listing, in PhotoDev's repository, with a record there that supersedes its 0008 for this code. Its tests, self-checks and originals test pass. Flips [0003](decisions/0003-private-now-written-so-it-can-be-opened.md) to Accepted, once every licence is listed.

@@ -45,6 +45,7 @@ cargo run --release --example focus_points -- <out> <folder>             # each 
 cargo run --release --example focus -- <out> <folder>                    # focus peaking, drawn
 cargo run --release --example clipping -- <out> <folder>                 # clipping, drawn
 cargo run --release --features places --example place_of -- <folder>    # where each was taken
+cargo run --release --example shift_jpeg -- <copies> <minutes> [zone]  # JPEGs' times moved, timed; writes into the files: use copies
 ```
 
 ## How it's worked on

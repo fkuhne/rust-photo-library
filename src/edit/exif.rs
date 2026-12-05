@@ -1,0 +1,346 @@
+//! An EXIF block edited where it lies (PhotoExif's record 0012, the library's record 0029): a value
+//! that fits its old room is written there, the rest zeroed; one that doesn't goes at the block's
+//! end, on a word boundary, and its entry points there. A directory that gains or loses an entry
+//! is written whole at the end, its entries in order (TIFF 6.0, section 2), and what pointed to it
+//! points there. Nothing already in the block moves: maker notes, thumbnails and every value not
+//! asked for keep their offsets.
+
+/// The most a block holds in one APP1 segment: 65,533 bytes less "Exif\0\0".
+pub(crate) const MAX_BLOCK: usize = 65_533 - 6;
+
+/// The directories edited; GPS's for PhotoMatch's step 6.7, a place set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum Dir {
+    Ifd0,
+    Exif,
+    Gps,
+}
+
+/// IFD0's entries pointing to the Exif and GPS directories.
+const EXIF_POINTER: u16 = 0x8769;
+const GPS_POINTER: u16 = 0x8825;
+const ASCII: u16 = 2;
+const LONG: u16 = 4;
+
+pub(crate) struct Block {
+    pub bytes: Vec<u8>,
+    little_endian: bool,
+}
+
+impl Block {
+    /// A TIFF block, from its header.
+    pub(crate) fn parse(bytes: Vec<u8>) -> Result<Block, String> {
+        let little_endian = match bytes.get(0..2) {
+            Some(b"II") => true,
+            Some(b"MM") => false,
+            _ => return Err("has an EXIF block with no byte order".into()),
+        };
+        let block = Block { bytes, little_endian };
+        if block.bytes.len() < 8 || block.u16(2) != 42 {
+            return Err("has an EXIF block PhotoMatch can't read".into());
+        }
+        block.entries_of(block.ifd0())?;
+        Ok(block)
+    }
+
+    fn u16(&self, at: usize) -> u16 {
+        let b = [self.bytes[at], self.bytes[at + 1]];
+        if self.little_endian { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) }
+    }
+
+    /// A `u16` from an entry held apart from the block.
+    fn u16_of(&self, b: &[u8]) -> u16 {
+        let b = [b[0], b[1]];
+        if self.little_endian { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) }
+    }
+
+    fn u32(&self, at: usize) -> u32 {
+        let b = [self.bytes[at], self.bytes[at + 1], self.bytes[at + 2], self.bytes[at + 3]];
+        if self.little_endian { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+    }
+
+    fn u16_bytes(&self, v: u16) -> [u8; 2] {
+        if self.little_endian { v.to_le_bytes() } else { v.to_be_bytes() }
+    }
+
+    fn u32_bytes(&self, v: u32) -> [u8; 4] {
+        if self.little_endian { v.to_le_bytes() } else { v.to_be_bytes() }
+    }
+
+    fn put(&mut self, at: usize, bytes: &[u8]) {
+        self.bytes[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+
+    fn ifd0(&self) -> usize {
+        self.u32(4) as usize
+    }
+
+    /// A directory's entry count, checked to lie in the block with its next pointer.
+    fn entries_of(&self, dir: usize) -> Result<usize, String> {
+        let count = self.bytes.get(dir..dir + 2).map(|_| self.u16(dir) as usize).ok_or("has an EXIF directory outside its block")?;
+        if dir + 2 + count * 12 + 4 > self.bytes.len() {
+            return Err("has an EXIF directory that reaches past its block".into());
+        }
+        Ok(count)
+    }
+
+    /// Where an entry with `tag` lies in the directory at `dir`.
+    fn find(&self, dir: usize, tag: u16) -> Option<usize> {
+        let count = self.entries_of(dir).ok()?;
+        (0..count).map(|i| dir + 2 + i * 12).find(|&e| self.u16(e) == tag)
+    }
+
+    /// Where a directory lies, if the block has it.
+    fn dir_at(&self, d: Dir) -> Option<usize> {
+        let ifd0 = self.ifd0();
+        let at = match d {
+            Dir::Ifd0 => ifd0,
+            Dir::Exif => self.u32(self.find(ifd0, EXIF_POINTER)? + 8) as usize,
+            Dir::Gps => self.u32(self.find(ifd0, GPS_POINTER)? + 8) as usize,
+        };
+        (at != 0 && self.entries_of(at).is_ok()).then_some(at)
+    }
+
+    /// An entry's value: where it lies and how long it is; a value of four bytes or fewer lies in
+    /// the entry itself.
+    fn value_of(&self, entry: usize) -> Option<(usize, usize)> {
+        let size = match self.u16(entry + 2) {
+            1 | 2 | 6 | 7 => 1,
+            3 | 8 => 2,
+            4 | 9 | 11 | 13 => 4,
+            5 | 10 | 12 => 8,
+            _ => return None,
+        };
+        let len = size * self.u32(entry + 4) as usize;
+        let at = if len <= 4 { entry + 8 } else { self.u32(entry + 8) as usize };
+        (at + len <= self.bytes.len()).then_some((at, len))
+    }
+
+    /// A text value, without its closing NUL; none if the block hasn't it, or it isn't text.
+    pub(crate) fn ascii(&self, d: Dir, tag: u16) -> Option<String> {
+        let entry = self.find(self.dir_at(d)?, tag)?;
+        if self.u16(entry + 2) != ASCII {
+            return None;
+        }
+        let (at, len) = self.value_of(entry)?;
+        let text = &self.bytes[at..at + len];
+        let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
+        String::from_utf8(text[..end].to_vec()).ok()
+    }
+
+    /// Sets a text value, with its closing NUL, the directory made if the block hasn't it.
+    pub(crate) fn set_ascii(&mut self, d: Dir, tag: u16, text: &str) -> Result<(), String> {
+        let mut value = text.as_bytes().to_vec();
+        value.push(0);
+        let count = value.len() as u32;
+        self.set(d, tag, ASCII, count, &value)
+    }
+
+    fn set(&mut self, d: Dir, tag: u16, kind: u16, count: u32, value: &[u8]) -> Result<(), String> {
+        let dir = match self.dir_at(d) {
+            Some(at) => at,
+            None => self.make_dir(d)?,
+        };
+        match self.find(dir, tag) {
+            Some(entry) => {
+                let old = self.value_of(entry);
+                if value.len() <= 4 {
+                    let mut raw = [0u8; 4];
+                    raw[..value.len()].copy_from_slice(value);
+                    self.put(entry + 8, &raw);
+                } else if let Some((at, len)) = old.filter(|&(_, len)| len > 4 && value.len() <= len) {
+                    self.put(at, value);
+                    self.bytes[at + value.len()..at + len].fill(0);
+                } else {
+                    let at = self.append(value)?;
+                    let raw = self.u32_bytes(at as u32);
+                    self.put(entry + 8, &raw);
+                }
+                let (kind, count) = (self.u16_bytes(kind), self.u32_bytes(count));
+                self.put(entry + 2, &kind);
+                self.put(entry + 4, &count);
+            }
+            None => {
+                let raw = if value.len() <= 4 {
+                    let mut raw = [0u8; 4];
+                    raw[..value.len()].copy_from_slice(value);
+                    raw
+                } else {
+                    let at = self.append(value)?;
+                    self.u32_bytes(at as u32)
+                };
+                let entry = self.entry(tag, kind, count, raw);
+                self.rewrite(d, dir, Some(entry), None)?;
+            }
+        }
+        self.fits()
+    }
+
+    /// Takes an entry out of a directory; whether it was there: for PhotoMatch's step 6.10, a
+    /// place removed.
+    #[allow(dead_code)]
+    pub(crate) fn remove(&mut self, d: Dir, tag: u16) -> Result<bool, String> {
+        let Some(dir) = self.dir_at(d) else { return Ok(false) };
+        if self.find(dir, tag).is_none() {
+            return Ok(false);
+        }
+        self.rewrite(d, dir, None, Some(tag))?;
+        self.fits()?;
+        Ok(true)
+    }
+
+    fn entry(&self, tag: u16, kind: u16, count: u32, raw: [u8; 4]) -> [u8; 12] {
+        let mut e = [0u8; 12];
+        e[0..2].copy_from_slice(&self.u16_bytes(tag));
+        e[2..4].copy_from_slice(&self.u16_bytes(kind));
+        e[4..8].copy_from_slice(&self.u32_bytes(count));
+        e[8..12].copy_from_slice(&raw);
+        e
+    }
+
+    fn fits(&self) -> Result<(), String> {
+        if self.bytes.len() > MAX_BLOCK {
+            return Err(format!("would need an EXIF block of {} bytes, past the {MAX_BLOCK} a JPEG holds", self.bytes.len()));
+        }
+        Ok(())
+    }
+
+    /// `value` at the block's end, on a word boundary; where it lies.
+    fn append(&mut self, value: &[u8]) -> Result<usize, String> {
+        if self.bytes.len() % 2 == 1 {
+            self.bytes.push(0);
+        }
+        let at = self.bytes.len();
+        self.bytes.extend_from_slice(value);
+        if at > u32::MAX as usize {
+            return Err("has an EXIF block too large".into());
+        }
+        Ok(at)
+    }
+
+    /// The directory at `dir` written again at the end, with `add` among its entries in order and
+    /// `drop` left out, its next pointer kept; what pointed to it points there.
+    fn rewrite(&mut self, d: Dir, dir: usize, add: Option<[u8; 12]>, drop: Option<u16>) -> Result<usize, String> {
+        let count = self.entries_of(dir)?;
+        let mut entries: Vec<[u8; 12]> = (0..count).map(|i| self.bytes[dir + 2 + i * 12..dir + 14 + i * 12].try_into().unwrap()).collect();
+        let next = self.u32(dir + 2 + count * 12);
+        entries.retain(|e| Some(self.u16_of(&e[0..2])) != drop);
+        entries.extend(add);
+        entries.sort_by_key(|e| self.u16_of(&e[0..2]));
+        let mut table = self.u16_bytes(entries.len() as u16).to_vec();
+        entries.iter().for_each(|e| table.extend_from_slice(e));
+        table.extend_from_slice(&self.u32_bytes(next));
+        let at = self.append(&table)?;
+        self.point_to(d, at)?;
+        Ok(at)
+    }
+
+    /// A new, empty directory at the end, pointed to from IFD0.
+    fn make_dir(&mut self, d: Dir) -> Result<usize, String> {
+        if d == Dir::Ifd0 {
+            return Err("has an EXIF block with no first directory".into());
+        }
+        let mut table = self.u16_bytes(0).to_vec();
+        table.extend_from_slice(&self.u32_bytes(0));
+        let at = self.append(&table)?;
+        self.point_to(d, at)?;
+        Ok(at)
+    }
+
+    fn point_to(&mut self, d: Dir, at: usize) -> Result<(), String> {
+        let pointer = match d {
+            Dir::Ifd0 => {
+                let raw = self.u32_bytes(at as u32);
+                self.put(4, &raw);
+                return Ok(());
+            }
+            Dir::Exif => EXIF_POINTER,
+            Dir::Gps => GPS_POINTER,
+        };
+        let ifd0 = self.ifd0();
+        let raw = self.u32_bytes(at as u32);
+        match self.find(ifd0, pointer) {
+            Some(entry) => self.put(entry + 8, &raw),
+            None => {
+                let entry = self.entry(pointer, LONG, 1, raw);
+                self.rewrite(Dir::Ifd0, ifd0, Some(entry), None)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A little block: IFD0 with Make and a pointer to an Exif directory holding DateTimeOriginal,
+    /// then IFD1's chain pointer, as cameras write them.
+    fn block(little: bool) -> Block {
+        let mut b = Block { bytes: if little { b"II\x2A\0\x08\0\0\0".to_vec() } else { b"MM\0\x2A\0\0\0\x08".to_vec() }, little_endian: little };
+        // IFD0 at 8: 2 entries, next 0x1234 (kept, never followed here).
+        let make = b.entry(0x010F, ASCII, 4, *b"Cam\0");
+        let exif_at = 8 + 2 + 2 * 12 + 4;
+        let pointer = b.entry(EXIF_POINTER, LONG, 1, b.u32_bytes(exif_at as u32));
+        let mut ifd0 = b.u16_bytes(2).to_vec();
+        ifd0.extend_from_slice(&make);
+        ifd0.extend_from_slice(&pointer);
+        ifd0.extend_from_slice(&b.u32_bytes(0x1234));
+        b.bytes.extend_from_slice(&ifd0);
+        // Exif at 38: 1 entry, DateTimeOriginal's value after it.
+        let value_at = exif_at + 2 + 12 + 4;
+        let dto = b.entry(0x9003, ASCII, 20, b.u32_bytes(value_at as u32));
+        let mut exif = b.u16_bytes(1).to_vec();
+        exif.extend_from_slice(&dto);
+        exif.extend_from_slice(&b.u32_bytes(0));
+        b.bytes.extend_from_slice(&exif);
+        b.bytes.extend_from_slice(b"2017:05:07 18:34:33\0");
+        b
+    }
+
+    #[test]
+    fn a_value_is_written_in_its_room_and_a_new_one_appended_in_order() {
+        for little in [true, false] {
+            let mut b = block(little);
+            let before = b.bytes.clone();
+            assert_eq!(b.ascii(Dir::Exif, 0x9003).as_deref(), Some("2017:05:07 18:34:33"));
+            b.set_ascii(Dir::Exif, 0x9003, "2017:05:07 20:04:33").unwrap();
+            assert_eq!(b.bytes.len(), before.len(), "in its own room");
+            assert_eq!(b.ascii(Dir::Exif, 0x9003).as_deref(), Some("2017:05:07 20:04:33"));
+
+            let snapshot = b.bytes.clone();
+            let pointer = b.find(b.ifd0(), EXIF_POINTER).unwrap() + 8;
+            b.set_ascii(Dir::Exif, 0x9011, "+05:30").unwrap();
+            assert_eq!(b.ascii(Dir::Exif, 0x9011).as_deref(), Some("+05:30"));
+            assert_eq!(b.ascii(Dir::Exif, 0x9003).as_deref(), Some("2017:05:07 20:04:33"), "kept in the directory written again");
+            let changed: Vec<usize> = (0..snapshot.len()).filter(|&i| snapshot[i] != b.bytes[i]).collect();
+            assert!(changed.iter().all(|&i| (pointer..pointer + 4).contains(&i)), "nothing moved but the pointer to Exif: {changed:?}");
+            let exif = b.dir_at(Dir::Exif).unwrap();
+            assert!(exif >= before.len() && exif % 2 == 0, "at the end, on a word boundary");
+            let tags: Vec<u16> = (0..b.u16(exif) as usize).map(|i| b.u16(exif + 2 + i * 12)).collect();
+            assert_eq!(tags, [0x9003, 0x9011], "in order");
+
+            b.set_ascii(Dir::Exif, 0x9011, "+05:30:00 longer").unwrap();
+            assert_eq!(b.ascii(Dir::Exif, 0x9011).as_deref(), Some("+05:30:00 longer"), "too long for its room: appended");
+
+            b.set_ascii(Dir::Gps, 0x001D, "2017:05:07").unwrap();
+            assert_eq!(b.ascii(Dir::Gps, 0x001D).as_deref(), Some("2017:05:07"), "a GPS directory made");
+            assert_eq!(b.ascii(Dir::Ifd0, 0x010F).as_deref(), Some("Cam"));
+            assert_eq!(b.ascii(Dir::Exif, 0x9003).as_deref(), Some("2017:05:07 20:04:33"), "IFD0 written again keeps its pointer to Exif");
+            let ifd0 = b.ifd0();
+            assert_eq!(b.u32(ifd0 + 2 + b.u16(ifd0) as usize * 12), 0x1234, "and its next pointer");
+
+            assert!(b.remove(Dir::Exif, 0x9011).unwrap());
+            assert_eq!(b.ascii(Dir::Exif, 0x9011), None);
+            assert!(!b.remove(Dir::Exif, 0x9011).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_block_past_a_segment_s_room_is_refused() {
+        let mut b = block(true);
+        let long = "x".repeat(MAX_BLOCK);
+        assert!(b.set_ascii(Dir::Exif, 0x9003, &long).is_err());
+    }
+}
