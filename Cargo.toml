@@ -64,5 +64,8 @@ required-features = ["places"]
 name = "set_place"
 required-features = ["places"]
 
+[[example]]
+name = "set_text"
+
 [workspace]
 members = ["vendor/rsraw", "vendor/rsraw-sys"]

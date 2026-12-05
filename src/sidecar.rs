@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use xmp_toolkit::{FromStrOptions, XmpDateTime, XmpErrorType, XmpMeta, xmp_gps, xmp_ns};
 
 use crate::xmp_text::{Packet, Value};
+use crate::texts::Text;
 
 use crate::files::write_durably;
 use crate::photo::{has_extension, Position};
@@ -315,6 +316,66 @@ pub fn with_position(at: Position) -> PlaceFields {
     }
 }
 
+/// One of a sidecar's texts as written (record 0031): Dublin Core's property, and XMP's TIFF copy
+/// where the sidecar has one, each `None` where absent. Kept whole for undo.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextFields {
+    pub text: Text,
+    pub dc: Option<Value>,
+    pub tiff: Option<Value>,
+}
+
+/// The XMP properties of a text in a sidecar: Dublin Core's, then the TIFF copy, if it has one.
+fn text_properties(text: Text) -> Vec<(&'static str, &'static str, &'static str)> {
+    let copies = text.copies();
+    let mut list = vec![(xmp_ns::DC, "dc", copies.dc)];
+    list.extend(copies.tiff.map(|name| (xmp_ns::TIFF, "tiff", name)));
+    list
+}
+
+/// The fields of `text` in the sidecar at `path`, as written; all `None` when there's none.
+pub fn text_fields(path: &Path, text: Text) -> Result<TextFields, SidecarError> {
+    let packet = packet_of(path)?;
+    let mut values = text_properties(text).into_iter().map(|(uri, _, name)| packet.as_ref().and_then(|p| p.value(uri, name)));
+    Ok(TextFields { text, dc: values.next().flatten(), tiff: values.next().flatten() })
+}
+
+/// Writes `fields` into the sidecar at `path`: each property set, or, where `None`, removed; one
+/// already as given left as written, its other languages kept; all else kept; or makes one. A
+/// sidecar that can't be read is left as it is.
+pub fn write_text_fields(path: &Path, fields: &TextFields) -> Result<Stamp, SidecarError> {
+    let mut packet = packet_of(path)?.unwrap_or_else(Packet::new);
+    let failed = |e: String| SidecarError::Disk(format!("can't set the {} in {}: {e}", fields.text.name(), path.display()));
+    for ((uri, prefix, name), value) in text_properties(fields.text).into_iter().zip([&fields.dc, &fields.tiff]) {
+        if packet.value(uri, name).as_ref() == value.as_ref() {
+            continue;
+        }
+        match value {
+            Some(v) => packet.set(uri, prefix, name, v).map_err(failed)?,
+            None => packet.remove(uri, name).map_err(failed)?,
+        }
+    }
+    write_durably(path, packet.text().as_bytes())?;
+    Ok(stamp(path).ok_or_else(|| format!("{} is gone after writing it", path.display()))?)
+}
+
+/// `fields` with their text set to `value`, or removed where `None` or blank: Dublin Core's in its
+/// default language, the author as one name; the TIFF copy only where the sidecar has it, in its
+/// own form.
+pub fn with_text(fields: &TextFields, value: Option<&str>) -> TextFields {
+    let value = crate::texts::cleaned(value).map(str::to_string);
+    let dc = value.clone().map(|v| if fields.text.copies().list { Value::Seq(vec![v]) } else { Value::Alt(v) });
+    let tiff = match (&fields.tiff, value) {
+        (Some(Value::Text(_)), Some(v)) => Some(Value::Text(v)),
+        (Some(Value::Alt(_)), Some(v)) => Some(Value::Alt(v)),
+        (Some(Value::Seq(_)), Some(v)) => Some(Value::Seq(vec![v])),
+        (Some(Value::Bag(_)), Some(v)) => Some(Value::Bag(vec![v])),
+        _ => None,
+    };
+    TextFields { text: fields.text, dc, tiff }
+}
+
 /// The sidecar at `path` as text to edit, none if it isn't there; one that can't be read is an
 /// error, so that it's left as it is.
 fn packet_of(path: &Path) -> Result<Option<Packet>, SidecarError> {
@@ -477,6 +538,49 @@ mod tests {
         let (rating, tags) = read_with_tags(&path).unwrap();
         assert_eq!((rating, tags), (Rating { pick: Pick::Picked, stars: 3, label: Label::Blue }, vec!["Travel > Lisbon".to_string()]));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_text_is_set_in_a_sidecar_its_copies_followed_and_put_back() {
+        let dir = folder("texts");
+        let photo = dir.join("DSC9.ARW");
+        let path = path_for(&photo);
+        let xmp = |inner: &str| format!(r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" {inner}</rdf:Description></rdf:RDF></x:xmpmeta>"#);
+        let other = r#"<dc:title><rdf:Alt><rdf:li xml:lang="pt-PT">Elétrico</rdf:li><rdf:li xml:lang="x-default">Tram</rdf:li></rdf:Alt></dc:title><dc:creator><rdf:Seq><rdf:li>Ana</rdf:li><rdf:li>Bo</rdf:li></rdf:Seq></dc:creator>"#;
+        std::fs::write(&path, xmp(&format!(r#"xmp:Rating="3" tiff:Artist="Ana; Bo">{other}"#))).unwrap();
+        let original = std::fs::read_to_string(&path).unwrap();
+
+        // The author, as one name, into Dublin Core's list and the TIFF copy the sidecar has.
+        let before = text_fields(&path, Text::Author).unwrap();
+        assert_eq!(before.dc, Some(Value::Seq(vec!["Ana".into(), "Bo".into()])));
+        assert_eq!(before.tiff, Some(Value::Text("Ana; Bo".into())));
+        let after = with_text(&before, Some("  Smith, John "));
+        write_text_fields(&path, &after).unwrap();
+        let d = described(&photo).unwrap();
+        assert_eq!(d.author.as_deref(), Some("Smith, John"));
+        assert_eq!(text_fields(&path, Text::Author).unwrap(), after);
+        assert_eq!(text_fields(&path, Text::Author).unwrap().tiff, Some(Value::Text("Smith, John".into())));
+        assert!(std::fs::read_to_string(&path).unwrap().contains(r#"xmp:Rating="3""#), "the rating kept");
+
+        // A caption made, where there was none and no TIFF copy; the title's languages untouched.
+        let caption = with_text(&text_fields(&path, Text::Caption).unwrap(), Some("Alfama, à noite"));
+        assert_eq!(caption.tiff, None);
+        write_text_fields(&path, &caption).unwrap();
+        assert_eq!(described(&photo).unwrap().caption.as_deref(), Some("Alfama, à noite"));
+        assert!(std::fs::read_to_string(&path).unwrap().contains("Elétrico"), "the title's other language kept");
+
+        // Put back: the caption removed, the author as it was; the sidecar as it was, but the save time.
+        write_text_fields(&path, &TextFields { text: Text::Caption, dc: None, tiff: None }).unwrap();
+        write_text_fields(&path, &before).unwrap();
+        let back = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text_fields(&path, Text::Author).unwrap(), before);
+        assert_eq!(described(&photo).unwrap().caption, None);
+        assert!(back.contains("Elétrico") && back.contains(r#"tiff:Artist="Ana; Bo""#), "{back}");
+        assert!(original.contains(r#"xmp:Rating="3" tiff:Artist="Ana; Bo">"#) && back.contains(r#"xmp:Rating="3" tiff:Artist="Ana; Bo">"#), "the attributes as they were");
+
+        // Blank removes every copy.
+        write_text_fields(&path, &with_text(&before, Some("   "))).unwrap();
+        assert_eq!(text_fields(&path, Text::Author).unwrap(), TextFields { text: Text::Author, dc: None, tiff: None });
     }
 
     #[test]

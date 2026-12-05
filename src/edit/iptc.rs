@@ -95,6 +95,23 @@ struct Dataset {
     data_at: usize,
 }
 
+impl Dataset {
+    /// A dataset as IIM writes it: its marker, record, number and length, an extended one past
+    /// 32,767 bytes, then its data.
+    fn new(record: u8, number: u8, bytes: &[u8]) -> Dataset {
+        let mut raw = vec![0x1C, record, number];
+        if bytes.len() < 0x8000 {
+            raw.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+        } else {
+            raw.extend_from_slice(&[0x80, 0x04]);
+            raw.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+        }
+        let data_at = raw.len();
+        raw.extend_from_slice(bytes);
+        Dataset { record, number, raw, data_at }
+    }
+}
+
 impl Datasets {
     pub(crate) fn parse(data: &[u8]) -> Result<Datasets, String> {
         let mut list = Vec::new();
@@ -128,17 +145,79 @@ impl Datasets {
     /// The first dataset's value replaced; nothing if the block hasn't it.
     pub(crate) fn set(&mut self, record: u8, number: u8, value: &str) {
         let Some(d) = self.list.iter_mut().find(|d| d.record == record && d.number == number) else { return };
-        let bytes = value.as_bytes();
-        let mut raw = vec![0x1C, record, number];
-        if bytes.len() < 0x8000 {
-            raw.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
-        } else {
-            raw.extend_from_slice(&[0x80, 0x04]);
-            raw.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+        *d = Dataset::new(record, number, value.as_bytes());
+    }
+
+    /// Whether the block says its text is UTF-8: dataset 1:90 holding ESC % G (IIM 4.2, 1.5.2).
+    pub(crate) fn says_utf8(&self) -> bool {
+        self.list.iter().any(|d| d.record == 1 && d.number == 90 && d.raw[d.data_at..] == [0x1B, b'%', b'G'])
+    }
+
+    /// Whether every text of record 2 but dataset `except`'s is ASCII, so that the block may be
+    /// marked UTF-8 as it is, the dataset `except` being replaced.
+    pub(crate) fn text_is_ascii(&self, except: u8) -> bool {
+        self.list.iter().filter(|d| d.record == 2 && d.number != 0 && d.number != except).all(|d| d.raw[d.data_at..].is_ascii())
+    }
+
+    /// Each value of a dataset, as the reader decodes them: UTF-8 where the block says so, else a
+    /// character a byte.
+    pub(crate) fn texts(&self, record: u8, number: u8) -> Vec<String> {
+        let utf8 = self.says_utf8();
+        self.list
+            .iter()
+            .filter(|d| d.record == record && d.number == number)
+            .map(|d| {
+                let bytes = &d.raw[d.data_at..];
+                let text = match (utf8, std::str::from_utf8(bytes)) {
+                    (true, Ok(t)) => t.to_string(),
+                    _ => bytes.iter().map(|&b| char::from(b)).collect(),
+                };
+                text.trim_end_matches('\0').to_string()
+            })
+            .collect()
+    }
+
+    /// One value for a dataset: the first replaced and its repeats removed, or, where the block
+    /// hasn't it, one put in its place, the datasets kept in the order of their record and number.
+    pub(crate) fn put(&mut self, record: u8, number: u8, value: &[u8]) {
+        let new = Dataset::new(record, number, value);
+        match self.list.iter().position(|d| d.record == record && d.number == number) {
+            Some(first) => {
+                self.list[first] = new;
+                let mut i = first + 1;
+                while i < self.list.len() {
+                    if self.list[i].record == record && self.list[i].number == number {
+                        self.list.remove(i);
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            None => {
+                let at = self.list.iter().position(|d| (d.record, d.number) > (record, number)).unwrap_or(self.list.len());
+                self.list.insert(at, new);
+            }
         }
-        let data_at = raw.len();
-        raw.extend_from_slice(bytes);
-        *d = Dataset { record, number, raw, data_at };
+    }
+
+    /// Removes every value of a dataset; whether there was one.
+    pub(crate) fn remove(&mut self, record: u8, number: u8) -> bool {
+        let before = self.list.len();
+        self.list.retain(|d| !(d.record == record && d.number == number));
+        self.list.len() != before
+    }
+
+    /// Marks the block's text UTF-8, with the envelope's version where it has none, as ExifTool
+    /// does: the datasets added, by the reader's names and values.
+    pub(crate) fn mark_utf8(&mut self) -> Vec<(&'static str, String)> {
+        let mut added = Vec::new();
+        if !self.list.iter().any(|d| d.record == 1 && d.number == 0) {
+            self.put(1, 0, &[0, 4]);
+            added.push(("EnvelopeRecordVersion", "4".to_string()));
+        }
+        self.put(1, 90, &[0x1B, b'%', b'G']);
+        added.push(("CodedCharacterSet", "\u{1B}%G".to_string()));
+        added
     }
 
     pub(crate) fn assemble(&self) -> Vec<u8> {
@@ -179,5 +258,24 @@ mod tests {
         assert_eq!(Datasets::parse(again.iptc().unwrap()).unwrap().get(2, 60).as_deref(), Some("200433+0530"));
         assert_eq!(again.list.iter().find(|r| r.id == DIGEST).unwrap().data, md5::digest(&new).to_vec());
         assert_eq!(again.list[0].data, [1, 2, 3], "another resource kept");
+    }
+
+    #[test]
+    fn a_text_is_put_in_order_its_repeats_removed_and_the_block_marked_utf8() {
+        let block = [b"\x1C\x02\x00\x00\x02\x00\x04".as_slice(), b"\x1C\x02\x50\x00\x03Ana", b"\x1C\x02\x50\x00\x02Bo", b"\x1C\x02\x74\x00\x04(c)A"].concat();
+        let mut sets = Datasets::parse(&block).unwrap();
+        assert!(!sets.says_utf8() && sets.text_is_ascii(80));
+        assert_eq!(sets.texts(2, 80), ["Ana", "Bo"]);
+        sets.put(2, 80, "Ana Gonçalves".as_bytes());
+        sets.put(2, 5, b"Tram 28");
+        assert_eq!(sets.mark_utf8().len(), 2);
+        assert!(sets.says_utf8());
+        let order: Vec<(u8, u8)> = sets.list.iter().map(|d| (d.record, d.number)).collect();
+        assert_eq!(order, [(1, 0), (1, 90), (2, 0), (2, 5), (2, 80), (2, 116)]);
+        assert_eq!(sets.texts(2, 80), ["Ana Gonçalves"]);
+        assert!(sets.remove(2, 116) && !sets.remove(2, 116));
+        let again = Datasets::parse(&sets.assemble()).unwrap();
+        assert_eq!(again.texts(2, 5), ["Tram 28"]);
+        assert!(again.texts(2, 116).is_empty());
     }
 }

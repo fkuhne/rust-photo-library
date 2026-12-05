@@ -214,6 +214,182 @@ fn a_jpeg_with_no_exif_gets_one_for_its_position() {
     std::fs::remove_dir_all(work).unwrap();
 }
 
+/// Each text's copies, as ExifTool names them: Dublin Core's, EXIF's own, IPTC's, Windows' and
+/// EXIF 3.0's, and XMP's TIFF copy.
+fn copies_of(text: Text) -> &'static [&'static str] {
+    match text {
+        Text::Title => &["XMP-dc:Title", "IPTC:ObjectName", "IFD0:XPTitle", "ExifIFD:ImageTitle"],
+        Text::Caption => &["XMP-dc:Description", "IFD0:ImageDescription", "IPTC:Caption-Abstract", "XMP-tiff:ImageDescription"],
+        Text::Author => &["XMP-dc:Creator", "IFD0:Artist", "IPTC:By-line", "IFD0:XPAuthor", "XMP-tiff:Artist"],
+        Text::Copyright => &["XMP-dc:Rights", "IFD0:Copyright", "IPTC:CopyrightNotice", "XMP-tiff:Copyright"],
+    }
+}
+
+/// What writing a text may change, as ExifTool names it: its copies, the file's own dates and size,
+/// the composite values, the IPTC digest and character set, and what a block made brings.
+fn may_change_text(text: Text, tag: &str, before: &BTreeMap<String, Json>) -> bool {
+    copies_of(text).contains(&tag)
+        || tag.starts_with("System:")
+        || tag.starts_with("Composite:")
+        || ["File:CurrentIPTCDigest", "Photoshop:IPTCDigest", "IPTC:CodedCharacterSet", "IPTC:EnvelopeRecordVersion"].contains(&tag)
+        || (tag == "XMP-x:XMPToolkit" && !before.keys().any(|k| k.starts_with("XMP-")))
+        || (tag == "File:ExifByteOrder" && !before.contains_key(tag))
+}
+
+/// ExifTool's value as one text: a list's items apart by ", ".
+fn tool_text(value: &Json) -> String {
+    match value {
+        Json::Array(items) => items.iter().map(tool_text).collect::<Vec<_>>().join(", "),
+        Json::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+#[test]
+fn every_sample_jpeg_takes_each_text_changes_only_its_copies_and_undoes_byte_for_byte() {
+    let Some(dir) = samples() else {
+        eprintln!("no samples: the writer's sample checks skipped");
+        return;
+    };
+    let work = scratch("texts");
+    let journal = Journal::open(work.join("journal")).unwrap();
+    let values = [
+        (Text::Title, "Elétrico 28 — Alfama, Lisboa"),
+        (Text::Caption, "O elétrico sobe à Graça.\nLine two & <more>"),
+        (Text::Author, "Ana Gonçalves de Albuquerque e Castro"),
+        (Text::Copyright, "© 2026 Ana Gonçalves"),
+    ];
+    let mut written_count = 0;
+    for sample in jpegs(&dir) {
+        for (text, value) in values {
+            let photo = work.join(sample.file_name().unwrap());
+            std::fs::copy(&sample, &photo).unwrap();
+            let original = std::fs::read(&photo).unwrap();
+            let tool_before = exiftool(&photo);
+            let written = set_jpeg_text(&photo, text, Some(value), &journal).unwrap_or_else(|e| panic!("{} {text:?}: {e}", sample.display())).expect("a change");
+            written_count += 1;
+            let after = std::fs::read(&photo).unwrap();
+            assert_eq!(jpeg::parse(&original).unwrap().tail, jpeg::parse(&after).unwrap().tail, "{}: the image data", sample.display());
+
+            if let (Some(before), Some(now)) = (tool_before, exiftool(&photo)) {
+                let at = format!("{} {text:?}", sample.display());
+                for key in before.keys().chain(now.keys()) {
+                    if key.ends_with(":MPImageStart") {
+                        let (was, is) = (before[key].as_u64().unwrap(), now[key].as_u64().unwrap());
+                        if was != 0 {
+                            assert_eq!(is as i64 - was as i64, after.len() as i64 - original.len() as i64, "{at}: {key}");
+                            assert_eq!(&after[is as usize..is as usize + 2], [0xFF, 0xD8], "{at}: {key} points at a JPEG");
+                        }
+                        continue;
+                    }
+                    if !may_change_text(text, key, &before) {
+                        assert_eq!(before.get(key), now.get(key), "{at}: ExifTool reads {key} changed");
+                    }
+                }
+                let dc = copies_of(text)[0];
+                assert_eq!(now.get(dc).map(tool_text).as_deref(), Some(value), "{at}: {dc}");
+                for key in copies_of(text).iter().skip(1) {
+                    let Some(read) = now.get(*key).map(tool_text) else {
+                        assert!(!before.contains_key(*key) || key.starts_with("IPTC:"), "{at}: {key} lost");
+                        continue;
+                    };
+                    let wanted = if key.starts_with("IPTC:") { texts::cut(value, text.copies().iptc.2).trim_end() } else { value };
+                    assert_eq!(read, wanted, "{at}: {key}");
+                }
+                if text != Text::Title {
+                    assert!(now.contains_key(copies_of(text)[1]), "{at}: EXIF's own copy made");
+                }
+                let iptc = copies_of(text).iter().find(|k| k.starts_with("IPTC:")).unwrap();
+                if before.keys().any(|k| k.starts_with("IPTC:")) && !now.contains_key(*iptc) {
+                    // Only where the block's text is in an encoding it doesn't name, as the RX10's.
+                    assert!(before.get("IPTC:CodedCharacterSet").is_none(), "{at}: IPTC's copy removed in a UTF-8 block");
+                }
+                assert!(!now.contains_key("ExifTool:Warning") || before.contains_key("ExifTool:Warning"), "{at}: ExifTool warns {:?}", now.get("ExifTool:Warning"));
+                if let Some(digest) = before.get("Photoshop:IPTCDigest").filter(|d| Some(*d) == before.get("File:CurrentIPTCDigest")) {
+                    assert_eq!(now.get("Photoshop:IPTCDigest"), now.get("File:CurrentIPTCDigest"), "{at}: the IPTC digest, {digest} before, follows");
+                }
+            }
+            // The library's own reader agrees, and a second write of the same value changes nothing.
+            assert!(set_jpeg_text(&photo, text, Some(value), &journal).unwrap().is_none(), "{}: nothing more to write", sample.display());
+
+            undo(&photo, &written.ticket, &journal).unwrap();
+            assert_eq!(std::fs::read(&photo).unwrap(), original, "{} {text:?}: undone byte for byte", sample.display());
+            redo(&photo, &written.ticket, &journal).unwrap();
+            assert_eq!(std::fs::read(&photo).unwrap(), after, "{} {text:?}: redone", sample.display());
+        }
+    }
+    assert!(written_count >= 36, "{written_count} written");
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+/// A text removed: every copy, XMP's, EXIF's, IPTC's and Windows', on Sony's JPEG that holds the
+/// author and copyright in all three; nothing written where there's nothing to remove.
+#[test]
+fn a_text_removed_goes_from_every_copy() {
+    let Some(dir) = samples() else { return };
+    let Some(sample) = jpegs(&dir).into_iter().find(|p| p.ends_with("Sony-ILCE-7M3.jpg")) else { return };
+    let work = scratch("texts-removed");
+    let journal = Journal::open(work.join("journal")).unwrap();
+    let photo = work.join("sony.jpg");
+    std::fs::copy(&sample, &photo).unwrap();
+    let original = std::fs::read(&photo).unwrap();
+    for text in [Text::Author, Text::Copyright] {
+        let written = set_jpeg_text(&photo, text, Some("  "), &journal).unwrap().expect("copies removed");
+        assert!(written.changes.iter().all(|c| c.after.is_none()), "{:?}", written.changes);
+        assert!(written.changes.len() >= 3, "{text:?}: {:?}", written.changes);
+        if let Some(now) = exiftool(&photo) {
+            for key in copies_of(text) {
+                assert!(!now.contains_key(*key), "{text:?}: {key} still there");
+            }
+            assert!(!now.contains_key("ExifTool:Warning"), "{:?}", now.get("ExifTool:Warning"));
+        }
+    }
+    assert!(set_jpeg_text(&photo, Text::Title, None, &journal).unwrap().is_none(), "no title to remove");
+    assert_ne!(std::fs::read(&photo).unwrap(), original);
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+/// IPTC whose text is Latin-1, as ExifTool writes it when no character set is named: a caption
+/// that isn't ASCII can't be written beside the author's "Gonçalves", so its old copy goes; one in
+/// ASCII is written; the author's own, replaced whole, is written in UTF-8, the block marked so.
+#[test]
+fn iptc_in_another_encoding_is_left_readable() {
+    let Some(dir) = samples() else { return };
+    let Some(sample) = jpegs(&dir).into_iter().find(|p| p.ends_with("Canon-EOS-400D.jpg")) else { return };
+    let work = scratch("latin");
+    let journal = Journal::open(work.join("journal")).unwrap();
+    let photo = work.join("latin.jpg");
+    let made = Command::new("exiftool").args(["-q", "-IPTC:By-line=Gonçalves", "-IPTC:Caption-Abstract=Old caption", "-o"]).arg(&photo).arg(&sample).status();
+    if !made.is_ok_and(|s| s.success()) {
+        eprintln!("no ExifTool: the Latin-1 check skipped");
+        return;
+    }
+    let tool = |p: &Path| exiftool(p).unwrap();
+    assert_eq!(tool(&photo).get("IPTC:By-line").and_then(|v| v.as_str()), Some("Gonçalves"), "ExifTool reads its own Latin-1");
+    assert!(tool(&photo).get("IPTC:CodedCharacterSet").is_none());
+    // ExifTool leaves the sample's digest, which didn't match, and so warns; nothing more after.
+    let warned = tool(&photo).get("ExifTool:Warning").cloned();
+
+    let written = set_jpeg_text(&photo, Text::Caption, Some("Café"), &journal).unwrap().unwrap();
+    assert!(written.changes.iter().any(|c| c.name == "Caption-Abstract" && c.after.is_none()), "{:?}", written.changes);
+    let now = tool(&photo);
+    assert_eq!(now.get("IPTC:By-line").and_then(|v| v.as_str()), Some("Gonçalves"), "the author untouched");
+    assert!(now.get("IPTC:Caption-Abstract").is_none());
+    assert_eq!(now.get("XMP-dc:Description").and_then(|v| v.as_str()), Some("Café"));
+    assert_eq!(now.get("IFD0:ImageDescription").and_then(|v| v.as_str()), Some("Café"));
+
+    set_jpeg_text(&photo, Text::Caption, Some("Plain"), &journal).unwrap().unwrap();
+    assert_eq!(tool(&photo).get("IPTC:Caption-Abstract").and_then(|v| v.as_str()), Some("Plain"));
+
+    set_jpeg_text(&photo, Text::Author, Some("Ana Gonçalves"), &journal).unwrap().unwrap();
+    let now = tool(&photo);
+    assert_eq!(now.get("IPTC:CodedCharacterSet").and_then(|v| v.as_str()), Some("\u{1b}%G"), "UTF-8, as ExifTool's -n gives it");
+    assert_eq!(now.get("IPTC:By-line").and_then(|v| v.as_str()), Some("Ana Gonçalves"));
+    assert_eq!(now.get("IPTC:Caption-Abstract").and_then(|v| v.as_str()), Some("Plain"));
+    assert_eq!(now.get("ExifTool:Warning").cloned(), warned, "no new warning");
+    std::fs::remove_dir_all(work).unwrap();
+}
+
 #[test]
 fn a_jpeg_with_no_time_is_left_and_says_so() {
     let work = scratch("no-time");

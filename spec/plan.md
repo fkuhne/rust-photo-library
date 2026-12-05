@@ -113,4 +113,8 @@ The work, as small steps in order. Each step names the decision records it depen
 
   Done on 2026-12-05: `gps`, `sidecar::place_fields`, `with_position` and `write_place_fields`, `edit::set_jpeg_position`, `places::search`; the writer's checks made general; `examples/set_place.rs`; 155 tests pass, every sample JPEG read by ExifTool after.
 
+- [x] 2.26 A photo's title, caption, author and copyright written into a sidecar or a JPEG, in every copy the file holds, for PhotoMatch's plan step 6.8 ([0031](decisions/0031-a-title-caption-author-or-copyright-written-into-every-copy-a-file-holds-iptc-only-where-present.md)).
+
+  Done on 2026-12-05: `texts`, `xmp_text::Packet::value`, `sidecar::text_fields`, `with_text` and `write_text_fields`, `edit::set_jpeg_text`, IPTC's `put`, `remove` and `mark_utf8`; `examples/set_text.rs`; 158 tests pass, 163 with `places`, every sample JPEG read by ExifTool after, no warning new. See [`docs/inventory.md`](../docs/inventory.md#texts-written-2026-12-05).
+
 - [ ] 2.2 PhotoDev on the library: its `library` module, `folder.rs` and `vendor` removed, its `edited` flag set after the library's listing, in PhotoDev's repository, with a record there that supersedes its 0008 for this code. Its tests, self-checks and originals test pass. Flips [0003](decisions/0003-private-now-written-so-it-can-be-opened.md) to Accepted, once every licence is listed.

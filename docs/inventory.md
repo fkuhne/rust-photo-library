@@ -180,3 +180,21 @@ PhotoExif's reader moved here as `metadata` ([record 0026](../spec/decisions/002
   77 photos of 37 types: ExifTool's 6,693 fields in the groups both list; **6,636 found (99.1%), 6,443 with the same value (96.3%)**, 187 shown differently, 6 different, 57 missing (47 in the X3F, which isn't walked), 84 ours only, none failed. The same as PhotoExif measured on 2026-11-30. The 6 different: a Lightroom retouch stroke listed whole where ExifTool gives its last point; IPTC's coded character set repeated; a Kodak tag's bytes; two Samsung white levels and a byte order. ExifTool's run took most of 7 minutes; the reader's 4 ms in the median file, 12 ms at most (a CR3), the program's start included.
 - **The names,** compared for the first time: of EXIF's fields matched by number, 161 pairs of names differ from ExifTool's. 128 are tags the reader leaves unnamed, `Tag0x9217` and the like, mostly makers' private tags that ExifTool also names `Exif_0x…`; among them four TIFF/EP tags Exiv2 names, `FocalPlaneResolutionUnit`, `ImageNumber`, `ExposureIndex` and `SensingMethod`. 33 are names of ours where ExifTool uses its own, `DateTime` for its `ModifyDate`, `PixelXDimension` for `ExifImageWidth`. Against [Exiv2's list of Exif 2.3's tags](https://exiv2.org/tags.html), read on 2026-12-03: 26 the same word for word; 6 where the page came back summarised, not checked (`InteroperabilityIndex`, `InteroperabilityVersion`, `FocalLengthIn35mmFilm`, `CameraOwnerName`, `BodySerialNumber`, `LensSpecification`); and 0x8827, ours `PhotographicSensitivity`, Exiv2's `ISOSpeedRatings`.
 
+
+## Texts written, 2026-12-05
+
+A photo's title, caption, author and copyright written into every copy a file holds ([record 0031](../spec/decisions/0031-a-title-caption-author-or-copyright-written-into-every-copy-a-file-holds-iptc-only-where-present.md)), for PhotoMatch's plan step 6.8. Measured on the planning Mac, a MacBook Air (Mac15,12), Apple M3, 8 GB, macOS 14.3, with ExifTool 13.55 from Homebrew.
+
+- **The run,** on copies of the nine sample JPEGs, 33.4 MB, each text in turn:
+
+  ```sh
+  cargo run --release --example set_text -- <copies> title "Elétrico 28 — Alfama, Lisboa"
+  cargo run --release --example set_text -- <copies> caption "O elétrico sobe à Graça."
+  cargo run --release --example set_text -- <copies> author "Ana Gonçalves de Albuquerque e Castro"
+  cargo run --release --example set_text -- <copies> copyright "© 2026 Ana Gonçalves"
+  ```
+
+  9 of 9 written each time: the title in 820 ms, the caption in 798, the author in 798, the copyright in 826; 39 to 154 ms a photo. The journal grew by about 575 KB a text, 2.6 MB after the four.
+- **What ExifTool read after:** each text in every copy the file had, and in dc and EXIF's first directory where it had none. IPTC marked UTF-8, 1:00 and 1:90 added, in the four files whose IPTC wasn't: the Canon 400D's, the α7 III's `.JPG`, the lone JPEG's and the Nikon D300's. The RX10's Korean caption, in IPTC in another encoding, replaced, and its block marked UTF-8, as that caption was its only text that wasn't ASCII. The By-line cut to its 32 bytes, "Ana Gonçalves de Albuquerque e". Sony's "Pierre Blache" replaced in EXIF, IPTC, XMP's dc and its TIFF copy.
+- **ExifTool's `-validate`** before and after, on the nine: no warning new in any file; the α7 III's `.jpg` went from 16 warnings to 14, its Artist and Copyright no longer at odd offsets.
+- **The tests:** 158 pass, 163 with `places`; 8 new, 3 of them for the writer: every sample JPEG takes each of the four texts, 36 writes, changes only its copies as ExifTool reads them, writes nothing the second time, and undoes and redoes byte for byte; a text removed goes from every copy; an IPTC block in Latin-1, made by ExifTool, keeps its other texts readable.

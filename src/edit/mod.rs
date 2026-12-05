@@ -1,6 +1,6 @@
 //! A photo's details written into its file, at the photographer's word (PhotoExif's record 0012,
-//! the library's records 0029 and 0030, PhotoMatch's records 0086, 0096 and 0097): JPEG first; a
-//! time shifted, a position set. Only the details
+//! the library's records 0029 to 0031, PhotoMatch's records 0086 and 0096 to 0098): JPEG first; a
+//! time shifted, a position set, a title, caption, author or copyright written. Only the details
 //! asked change; the image data and every other detail stay byte for byte. A new file is written
 //! beside the photo, checked, then put in its place; the journal keeps what undo needs.
 
@@ -28,6 +28,7 @@ use crate::photo::{PhotoReader, Position, Want, has_extension};
 use crate::problem::Problem;
 use crate::thumbs::make_thumbnail;
 use crate::xmp_text::{Packet, Value};
+use crate::texts::{self, Text};
 use exif::{Block, Dir};
 use jpeg::{EXIF_SIGNATURE, Jpeg, PHOTOSHOP_SIGNATURE, XMP_SIGNATURE};
 
@@ -196,16 +197,7 @@ pub fn set_jpeg_position(photo: &Path, at: Position, journal: &Journal) -> Resul
     let mut changes = Vec::new();
     let change = |name: &str, before: Option<String>, after: Option<String>| Change { group: "GPS".into(), name: name.into(), before, after };
 
-    let i = match after.exif() {
-        Some(i) => i,
-        None => {
-            // A little-endian block, an empty first directory: the GPS directory goes after it.
-            let empty = [EXIF_SIGNATURE, b"II\x2A\0\x08\0\0\0\0\0\0\0\0\0"].concat();
-            let at = after.segments.iter().take_while(|s| s.marker == 0xE0).count();
-            after.segments.insert(at, jpeg::Segment { marker: 0xE1, data: empty });
-            at
-        }
-    };
+    let i = exif_made(&mut after);
     let mut block = Block::parse(after.segments[i].data[EXIF_SIGNATURE.len()..].to_vec()).map_err(fail)?;
     let version = block.bytes_of(Dir::Gps, GPS_VERSION.0);
     if version.is_none() {
@@ -256,6 +248,207 @@ pub fn set_jpeg_position(photo: &Path, at: Position, journal: &Journal) -> Resul
     jpeg::mpf_kept(&before, &after).map_err(fail)?;
     let new = after.assemble().map_err(fail)?;
     write(photo, &old, &before, &new, &after, changes, &XMP_PLACE, journal)
+}
+
+/// The EXIF segment, made where the JPEG has none: a little-endian block with an empty first
+/// directory, after the JFIF segments.
+fn exif_made(jpeg: &mut Jpeg) -> usize {
+    if let Some(i) = jpeg.exif() {
+        return i;
+    }
+    let empty = [EXIF_SIGNATURE, b"II\x2A\0\x08\0\0\0\0\0\0\0\0\0"].concat();
+    let at = jpeg.segments.iter().take_while(|s| s.marker == 0xE0).count();
+    jpeg.segments.insert(at, jpeg::Segment { marker: 0xE1, data: empty });
+    at
+}
+
+/// The XMP segment, made where the JPEG has none: an empty packet in its wrapper, with room to grow
+/// as the XMP specification's part 3 advises, after the JFIF and EXIF segments.
+fn xmp_made(jpeg: &mut Jpeg) -> usize {
+    if let Some(i) = jpeg.xmp() {
+        return i;
+    }
+    let padding = format!("{}\n", " ".repeat(99)).repeat(20);
+    // Without the toolkit's name a sidecar's packet carries, a detail nobody asked for.
+    let empty = Packet::new().text().replace(" x:xmptk=\"photo-library\"", "");
+    let text = format!("<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n{empty}{padding}<?xpacket end=\"w\"?>");
+    let at = jpeg.segments.iter().take_while(|s| s.marker == 0xE0 || (s.marker == 0xE1 && s.data.starts_with(EXIF_SIGNATURE))).count();
+    jpeg.segments.insert(at, jpeg::Segment { marker: 0xE1, data: [XMP_SIGNATURE, text.as_bytes()].concat() });
+    at
+}
+
+/// The XMP properties a text may be written in, for the checks.
+fn xmp_of(text: Text) -> &'static [XmpField] {
+    const TITLE: [XmpField; 1] = [(xmp_ns::DC, "dc", "title", "XMP-dc")];
+    const CAPTION: [XmpField; 2] = [(xmp_ns::DC, "dc", "description", "XMP-dc"), (xmp_ns::TIFF, "tiff", "ImageDescription", "XMP-tiff")];
+    const AUTHOR: [XmpField; 2] = [(xmp_ns::DC, "dc", "creator", "XMP-dc"), (xmp_ns::TIFF, "tiff", "Artist", "XMP-tiff")];
+    const COPYRIGHT: [XmpField; 2] = [(xmp_ns::DC, "dc", "rights", "XMP-dc"), (xmp_ns::TIFF, "tiff", "Copyright", "XMP-tiff")];
+    match text {
+        Text::Title => &TITLE,
+        Text::Caption => &CAPTION,
+        Text::Author => &AUTHOR,
+        Text::Copyright => &COPYRIGHT,
+    }
+}
+
+/// Text as Windows' own EXIF fields hold it: UCS-2, little-endian, ending in a NUL.
+fn ucs2(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).chain([0, 0]).collect()
+}
+
+fn from_ucs2(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    String::from_utf16_lossy(&units).trim_end_matches('\0').to_string()
+}
+
+/// Writes a JPEG's title, caption, author or copyright (record 0031, PhotoMatch's record 0098):
+/// `value`, trimmed, or, where it's `None` or blank, the text removed from every copy. XMP's Dublin
+/// Core always, a packet made where there's none, and its TIFF copy where the packet has one; EXIF's
+/// own copy, as UTF-8, the block made where there's none; EXIF 3.0's and Windows' where the file has
+/// them; IPTC's where the file has IPTC, cut to its bytes, the block marked UTF-8 where its text was
+/// all ASCII and the value isn't, the old copy removed where the block's text is in another
+/// encoding and the value isn't ASCII. `None` where the file holds the value already everywhere.
+pub fn set_jpeg_text(photo: &Path, text: Text, value: Option<&str>, journal: &Journal) -> Result<Option<Written>, Problem> {
+    let fail = |cause: String| not_edited(photo, cause);
+    let value = texts::cleaned(value);
+    let copies = text.copies();
+    let old = std::fs::read(photo).map_err(|e| Problem::reading(photo, e))?;
+    let before = jpeg::parse(&old).map_err(fail)?;
+    let mut after = before.clone();
+    let mut changes = Vec::new();
+    let change = |group: &str, name: &str, before: Option<String>, after: Option<String>| Change { group: group.into(), name: name.into(), before, after };
+
+    // EXIF: its own copy, made where there's none and the text has one; the others where they are.
+    if after.exif().is_some() || (value.is_some() && copies.exif.is_some()) {
+        let i = exif_made(&mut after);
+        let mut block = Block::parse(after.segments[i].data[EXIF_SIGNATURE.len()..].to_vec()).map_err(fail)?;
+        let mut edited = false;
+        let ascii = [copies.exif.map(|c| (Dir::Ifd0, "IFD0", c, true)), copies.exif3.map(|c| (Dir::Exif, "ExifIFD", c, false))];
+        for (dir, group, (tag, name), always) in ascii.into_iter().flatten() {
+            let was = block.ascii(dir, tag);
+            if !always && was.is_none() {
+                continue;
+            }
+            match value {
+                Some(v) if was.as_deref() != Some(v) => {
+                    block.set_ascii(dir, tag, v).map_err(fail)?;
+                    changes.push(change(group, name, was, Some(v.into())));
+                    edited = true;
+                }
+                None if block.remove(dir, tag).map_err(fail)? => {
+                    changes.push(change(group, name, was, None));
+                    edited = true;
+                }
+                _ => {}
+            }
+        }
+        if let Some((tag, name)) = copies.windows {
+            if let Some(bytes) = block.bytes_of(Dir::Ifd0, tag) {
+                let was = from_ucs2(&bytes);
+                match value {
+                    Some(v) if was != v => block.set_bytes(Dir::Ifd0, tag, &ucs2(v)).map_err(fail)?,
+                    None => _ = block.remove(Dir::Ifd0, tag).map_err(fail)?,
+                    _ => {}
+                }
+                if value != Some(was.as_str()) {
+                    changes.push(change("IFD0", name, Some(was), value.map(str::to_string)));
+                    edited = true;
+                }
+            }
+        }
+        if edited {
+            after.segments[i].data = [EXIF_SIGNATURE, &block.bytes].concat();
+        }
+    }
+
+    // XMP: Dublin Core's always, a packet made where there's none; the TIFF copy where it is.
+    if after.xmp().is_some() || value.is_some() {
+        let made = after.xmp().is_none();
+        let i = xmp_made(&mut after);
+        let old_text = String::from_utf8(after.segments[i].data[XMP_SIGNATURE.len()..].to_vec()).map_err(|_| fail("has an XMP packet that isn't UTF-8".into()))?;
+        let mut packet = Packet::parse(old_text.clone()).map_err(|e| fail(format!("has an XMP packet PhotoMatch can't read ({e})")))?;
+        let mut edited = false;
+        for (k, (uri, prefix, name, group)) in xmp_of(text).iter().enumerate() {
+            let was = packet.value(uri, name);
+            let now = match (k, value) {
+                (_, None) => None,
+                (0, Some(v)) => Some(if copies.list { Value::Seq(vec![v.into()]) } else { Value::Alt(v.into()) }),
+                (_, Some(v)) => match &was {
+                    Some(Value::Alt(_)) => Some(Value::Alt(v.into())),
+                    Some(Value::Seq(_)) => Some(Value::Seq(vec![v.into()])),
+                    Some(Value::Bag(_)) => Some(Value::Bag(vec![v.into()])),
+                    Some(Value::Text(_)) => Some(Value::Text(v.into())),
+                    None => continue,
+                },
+            };
+            if was == now {
+                continue;
+            }
+            match &now {
+                Some(v) => packet.set(uri, prefix, name, v).map_err(fail)?,
+                None => packet.remove(uri, name).map_err(fail)?,
+            }
+            changes.push(change(group, &format!("{prefix}:{name}"), was.map(|v| v.text()), now.map(|v| v.text())));
+            edited = true;
+        }
+        if edited {
+            after.segments[i].data = [XMP_SIGNATURE, same_size(&old_text, packet.text()).as_bytes()].concat();
+        } else if made {
+            after.segments.remove(i);
+        }
+    }
+
+    // IPTC, where the file has it.
+    if let Some(i) = after.photoshop() {
+        let mut resources = iptc::Resources::parse(&after.segments[i].data[PHOTOSHOP_SIGNATURE.len()..]).map_err(fail)?;
+        if let Some(block) = resources.iptc() {
+            let mut sets = iptc::Datasets::parse(block).map_err(fail)?;
+            let (number, name, max) = copies.iptc;
+            let was = sets.texts(2, number);
+            let before_text = (!was.is_empty()).then(|| was.join(","));
+            let mut edited = false;
+            match value {
+                None => {
+                    if sets.remove(2, number) {
+                        changes.push(change("IPTC", name, before_text, None));
+                        edited = true;
+                    }
+                }
+                Some(v) => {
+                    let v = texts::cut(v, max).trim_end();
+                    let utf8 = sets.says_utf8();
+                    if !v.is_ascii() && !utf8 && !sets.text_is_ascii(number) {
+                        // Other text in an encoding the block doesn't name: the old copy goes, as
+                        // the new one can't be written beside it.
+                        if sets.remove(2, number) {
+                            changes.push(change("IPTC", name, before_text, None));
+                            edited = true;
+                        }
+                    } else if was.len() != 1 || was[0] != v {
+                        if !v.is_ascii() && !utf8 {
+                            for (marker, value) in sets.mark_utf8() {
+                                changes.push(change("IPTC", marker, None, Some(value)));
+                            }
+                        }
+                        sets.put(2, number, v.as_bytes());
+                        changes.push(change("IPTC", name, before_text, Some(v.into())));
+                        edited = true;
+                    }
+                }
+            }
+            if edited {
+                resources.set_iptc(sets.assemble());
+                after.segments[i].data = [PHOTOSHOP_SIGNATURE, &resources.assemble()].concat();
+            }
+        }
+    }
+
+    if changes.is_empty() {
+        return Ok(None);
+    }
+    jpeg::mpf_kept(&before, &after).map_err(fail)?;
+    let new = after.assemble().map_err(fail)?;
+    write(photo, &old, &before, &new, &after, changes, xmp_of(text), journal).map(Some)
 }
 
 /// The packet's new text kept to its old length where its padding allows, by the white space
@@ -330,7 +523,7 @@ fn check(photo: &Path, temp: &Path, new: &[u8], before: &Jpeg, changes: &[Change
         let packet = written.xmp().and_then(|i| String::from_utf8(written.segments[i].data[XMP_SIGNATURE.len()..].to_vec()).ok()).and_then(|t| Packet::parse(t).ok()).ok_or("has its XMP packet unreadable")?;
         for c in changes.iter().filter(|c| c.group.starts_with("XMP")) {
             let (uri, _, name, _) = xmp.iter().find(|(_, p, n, _)| c.name == format!("{p}:{n}")).ok_or("has an XMP detail it didn't ask")?;
-            if packet.get(uri, name) != c.after {
+            if packet.value(uri, name).map(|v| v.text()) != c.after {
                 return Err(format!("reads {} not as written", c.name));
             }
         }

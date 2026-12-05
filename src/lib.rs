@@ -54,6 +54,9 @@ pub mod raw;
 pub mod sidecar;
 /// An XMP packet edited as text: only the properties asked for change (record 0027).
 pub mod xmp_text;
+/// The four texts a photographer writes, title, caption, author and copyright, and where each lies
+/// (record 0031).
+pub mod texts;
 /// Thumbnails, details and the large view's images, cached on disk (PhotoMatch's records 0015 and 0034).
 pub mod thumbs;
 /// Photos moved to the Trash with their companion and sidecar, and put back (record 0015).

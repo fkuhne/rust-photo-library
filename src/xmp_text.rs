@@ -12,8 +12,9 @@ use quick_xml::Reader;
 
 const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 
-/// A property's value, as RDF writes it.
-#[derive(Clone, Debug, PartialEq)]
+/// A property's value, as RDF writes it; kept whole for undo (record 0031).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
 pub enum Value {
     /// A simple value, written as an attribute of the description.
     Text(String),
@@ -23,6 +24,16 @@ pub enum Value {
     Seq(Vec<String>),
     /// A text in its default language, `rdf:Alt` with `xml:lang="x-default"`, such as a title.
     Alt(String),
+}
+
+impl Value {
+    /// The value as one text: a list's items apart by ", ", as the Metadata section shows them.
+    pub fn text(&self) -> String {
+        match self {
+            Value::Text(t) | Value::Alt(t) => t.clone(),
+            Value::Bag(items) | Value::Seq(items) => items.join(", "),
+        }
+    }
 }
 
 /// An XMP packet, its text kept as it came.
@@ -189,6 +200,75 @@ impl Packet {
             let quote = &raw[quote_at..quote_at + 1];
             let value = &raw[quote_at + 1..raw.rfind(quote)?];
             Some(unescape(value))
+        }
+    }
+
+    /// A property's value, simple or a list: an `rdf:Alt`'s default text, `x-default` or else its
+    /// first; an `rdf:Seq`'s or an `rdf:Bag`'s items. None where it isn't there, or has a structure
+    /// this doesn't read, as a list of structures.
+    pub fn value(&self, uri: &str, name: &str) -> Option<Value> {
+        if let Some(text) = self.get(uri, name) {
+            return Some(Value::Text(text));
+        }
+        let scan = self.scan(Some((uri, name))).ok()?;
+        let span = found_span(scan.found.first()?);
+        let raw = self.text[span.0..span.1].trim_start();
+        if !raw.starts_with('<') {
+            return None;
+        }
+        let mut reader = Reader::from_str(raw);
+        reader.config_mut().trim_text(false);
+        reader.config_mut().expand_empty_elements = false;
+        let local = |qname: &str| qname.rsplit(':').next().unwrap_or(qname).to_string();
+        let lang = |attributes: &[Attribute]| attributes.iter().find(|a| a.name == "xml:lang").map(|a| unescape(&a.value));
+        let mut kind: Option<String> = None;
+        let mut items: Vec<(Option<String>, String)> = Vec::new();
+        let mut item: Option<(Option<String>, String)> = None;
+        loop {
+            let before = reader.buffer_position() as usize;
+            let event = reader.read_event().ok()?;
+            let after = reader.buffer_position() as usize;
+            let text = &raw[before..after];
+            match event {
+                Event::Start(_) | Event::Empty(_) => {
+                    let empty = matches!(event, Event::Empty(_));
+                    let (name, attributes) = parse_tag(text, 0).ok()?;
+                    let name = local(&name);
+                    if item.is_some() {
+                        return None;
+                    }
+                    if name == "li" {
+                        item = Some((lang(&attributes), String::new()));
+                        if empty {
+                            items.push(item.take()?);
+                        }
+                    } else if matches!(name.as_str(), "Alt" | "Seq" | "Bag") && kind.is_none() {
+                        kind = Some(name);
+                    }
+                }
+                Event::Text(_) | Event::GeneralRef(_) => {
+                    if let Some((_, t)) = &mut item {
+                        t.push_str(&unescape(text));
+                    }
+                }
+                Event::CData(_) => {
+                    if let Some((_, t)) = &mut item {
+                        t.push_str(text.trim_start_matches("<![CDATA[").trim_end_matches("]]>"));
+                    }
+                }
+                Event::End(_) if local(text.trim_start_matches("</").trim_end_matches('>').trim()) == "li" => items.push(item.take()?),
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+        let texts = |items: Vec<(Option<String>, String)>| items.into_iter().map(|(_, t)| t).collect::<Vec<_>>();
+        match kind?.as_str() {
+            "Alt" => {
+                let default = items.iter().position(|(lang, _)| lang.as_deref() == Some("x-default")).unwrap_or(0);
+                items.into_iter().nth(default).map(|(_, t)| Value::Alt(t))
+            }
+            "Seq" => Some(Value::Seq(texts(items))),
+            _ => Some(Value::Bag(texts(items))),
         }
     }
 
@@ -474,11 +554,53 @@ fn element_text(qname: &str, rdf: &str, value: &Value, indent: &str) -> String {
 
 /// Text as XML writes it, in an element or a double-quoted attribute.
 pub fn escape(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    // A new line as a character reference, as an attribute's would read as a space.
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\r', "&#xD;").replace('\n', "&#xA;")
 }
 
+/// Text as XML wrote it, its entities and character references, `&#xA;` for a new line, read.
 fn unescape(text: &str) -> String {
-    text.replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    if !text.contains('&') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at..];
+        let Some(end) = after.find(';').filter(|&e| e <= 12) else {
+            out.push('&');
+            rest = &after[1..];
+            continue;
+        };
+        let entity = &after[1..end];
+        let char = match entity {
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "amp" => Some('&'),
+            _ => entity
+                .strip_prefix("#x")
+                .or_else(|| entity.strip_prefix("#X"))
+                .map(|hex| u32::from_str_radix(hex, 16))
+                .or_else(|| entity.strip_prefix('#').map(|dec| dec.parse::<u32>()))
+                .and_then(Result::ok)
+                .and_then(char::from_u32),
+        };
+        match char {
+            Some(c) => {
+                out.push(c);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &after[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]
@@ -601,5 +723,42 @@ mod tests {
     fn a_packet_without_rdf_is_refused() {
         assert!(Packet::parse("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>".into()).is_err());
         assert!(Packet::parse("<not xml".into()).is_err());
+    }
+
+    #[test]
+    fn a_list_and_a_text_in_its_languages_are_read_whole_and_written_back() {
+        let text = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Artist="Ana &amp; Bo">
+   <dc:title><rdf:Alt><rdf:li xml:lang="pt-PT">Elétrico</rdf:li><rdf:li xml:lang="x-default">Tram 28</rdf:li></rdf:Alt></dc:title>
+   <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Line one&#xA;line two</rdf:li></rdf:Alt></dc:description>
+   <dc:creator><rdf:Seq><rdf:li>Ana</rdf:li><rdf:li>Bo</rdf:li></rdf:Seq></dc:creator>
+   <dc:subject><rdf:Bag/></dc:subject>
+  </rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        let mut packet = Packet::parse(text.into()).unwrap();
+        assert_eq!(packet.value(DC, "title"), Some(Value::Alt("Tram 28".into())), "the default language, wherever it lies");
+        assert_eq!(packet.value(DC, "description"), Some(Value::Alt("Line one\nline two".into())));
+        assert_eq!(packet.value(DC, "creator"), Some(Value::Seq(vec!["Ana".into(), "Bo".into()])));
+        assert_eq!(packet.value(DC, "subject"), Some(Value::Bag(vec![])));
+        assert_eq!(packet.value(TIFF, "Artist"), Some(Value::Text("Ana & Bo".into())));
+        assert_eq!(packet.value(DC, "rights"), None);
+        assert_eq!(Value::Seq(vec!["Ana".into(), "Bo".into()]).text(), "Ana, Bo");
+
+        // Written and read back, a new line kept, the toolkit agreeing.
+        packet.set(DC, "dc", "rights", &Value::Alt("© 2026 Ana\nAll rights reserved".into())).unwrap();
+        packet.set(TIFF, "tiff", "Artist", &Value::Text("Ana\nBo".into())).unwrap();
+        assert_eq!(packet.value(DC, "rights"), Some(Value::Alt("© 2026 Ana\nAll rights reserved".into())));
+        assert_eq!(packet.value(TIFF, "Artist"), Some(Value::Text("Ana\nBo".into())));
+        let meta = XmpMeta::from_str_with_options(packet.text(), FromStrOptions::default()).unwrap();
+        assert_eq!(meta.localized_text(DC, "rights", None, "x-default").unwrap().0.value, "© 2026 Ana\nAll rights reserved");
+        let json = serde_json::to_string(&Value::Alt("T".into())).unwrap();
+        assert_eq!(json, r#"{"kind":"alt","value":"T"}"#);
+        assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), Value::Alt("T".into()));
+    }
+
+    #[test]
+    fn entities_and_character_references_are_read() {
+        assert_eq!(unescape("a &amp; b &#xA;c&#10;&lt;&gt;&quot;&apos;"), "a & b \nc\n<>\"'");
+        assert_eq!(unescape("R&D; &unknown; &#xZZ; & alone"), "R&D; &unknown; &#xZZ; & alone");
+        assert_eq!(unescape(&escape("x\r\n<&>\"")), "x\r\n<&>\"");
     }
 }

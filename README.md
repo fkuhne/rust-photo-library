@@ -47,6 +47,7 @@ cargo run --release --example clipping -- <out> <folder>                 # clipp
 cargo run --release --features places --example place_of -- <folder>    # where each was taken
 cargo run --release --example shift_jpeg -- <copies> <minutes> [zone]  # JPEGs' times moved, timed; writes into the files: use copies
 cargo run --release --features places --example set_place -- <copies> <town or position>  # JPEGs' positions set, timed, and the town search; use copies
+cargo run --release --example set_text -- <copies> <title|caption|author|copyright> [<text>]  # JPEGs' texts set, or removed without one, timed; use copies
 ```
 
 ## How it's worked on
