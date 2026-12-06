@@ -4,7 +4,9 @@
 //! inside its last "mdat" or a new one, and the item pointed at it, its old bytes zeroed; an item
 //! the file lacks made, with its "infe", its "iloc" entry and a "cdsc" reference to the primary
 //! image, "meta" growing and every offset past it moved with it. The image's items are never
-//! moved within the file but by that growth, and never changed.
+//! moved within the file but by that growth, and never changed. The items written are those
+//! describing the primary image by their "cdsc" reference: an iPhone's gain map and depth map
+//! have XMP of their own, left with the image's data.
 
 /// A box: its four-letter kind, where it starts, where its content starts, and where it ends.
 #[derive(Clone, Copy, Debug)]
@@ -185,6 +187,49 @@ fn item_info(b: &[u8]) -> Option<Info> {
     Some(Info { id, kind, content_type, encoding, protected })
 }
 
+/// "iref"'s references, each `(kind, from, to)`: item IDs of 16 bits in its version 0, of 32 in 1
+/// (ISO/IEC 23008-12, as libheif's `box.cc` reads them).
+fn references(b: &[u8], iref: Bx) -> Result<Vec<([u8; 4], u32, Vec<u32>)>, String> {
+    let wide = match b.get(iref.content) {
+        Some(0) => 2,
+        Some(1) => 4,
+        _ => return Err(layout()),
+    };
+    let mut out = Vec::new();
+    for x in boxes(b, iref.content + 4, iref.end)? {
+        let mut at = x.content;
+        let from = number(b, &mut at, wide)? as u32;
+        let count = number(b, &mut at, 2)?;
+        let mut to = Vec::new();
+        for _ in 0..count {
+            to.push(number(b, &mut at, wide)? as u32);
+        }
+        if at > x.end {
+            return Err(layout());
+        }
+        out.push((x.kind, from, to));
+    }
+    Ok(out)
+}
+
+/// The item of a kind that holds the primary image's details: the one whose "cdsc" reference
+/// names it, as an iPhone's photo has its own XMP beside its gain map's and its depth map's, each
+/// naming its own image; else the one item of that kind naming nothing, as a file without
+/// references has; else none, for the edit to make one. Those describing another image are left
+/// as they are, with the image's data. Two that could each be the photo's are refused.
+fn describing<'a>(infos: &'a [Info], refs: &[([u8; 4], u32, Vec<u32>)], primary: u32, of_kind: impl Fn(&Info) -> bool) -> Result<Option<&'a Info>, ()> {
+    let names = |id: u32| refs.iter().filter(|(kind, from, _)| kind == b"cdsc" && *from == id).flat_map(|(_, _, to)| to.iter().copied()).collect::<Vec<u32>>();
+    let all: Vec<&Info> = infos.iter().filter(|i| of_kind(i)).collect();
+    let own: Vec<&Info> = all.iter().copied().filter(|i| names(i.id).contains(&primary)).collect();
+    let loose: Vec<&Info> = all.iter().copied().filter(|i| names(i.id).is_empty()).collect();
+    match (own.len(), loose.len()) {
+        (1, _) => Ok(Some(own[0])),
+        (0, 0) => Ok(None),
+        (0, 1) => Ok(Some(loose[0])),
+        _ => Err(()),
+    }
+}
+
 /// One of the items the edits write: its ID, its data, and where it lay, `(start in the file,
 /// length)`, in one extent.
 #[derive(Clone, Debug)]
@@ -266,20 +311,18 @@ impl Heif {
         let last_mdat = last.filter(|x| &x.kind == b"mdat" && x.end == b.len()).map(|x| (x.start, x.content - x.start));
         let moov = top.iter().any(|x| &x.kind == b"moov");
 
-        let exifs: Vec<&Info> = infos.iter().filter(|i| &i.kind == b"Exif").collect();
-        let xmps: Vec<&Info> = infos.iter().filter(|i| &i.kind == b"mime" && i.content_type == "application/rdf+xml").collect();
-        if exifs.len() > 1 {
-            return Err("has two Exif items, which PhotoMatch doesn't write yet".into());
-        }
-        if xmps.len() > 1 {
-            return Err("has two XMP packets, which PhotoMatch doesn't write yet".into());
-        }
-        if xmps.iter().any(|i| !i.encoding.is_empty()) {
+        let refs = match find(b"iref") {
+            Some(iref) => references(b, iref)?,
+            None => Vec::new(),
+        };
+        let exif = describing(&infos, &refs, primary, |i| &i.kind == b"Exif").map_err(|()| "has two Exif items, which PhotoMatch doesn't write yet")?;
+        let xmp = describing(&infos, &refs, primary, |i| &i.kind == b"mime" && i.content_type == "application/rdf+xml").map_err(|()| "has two XMP packets, which PhotoMatch doesn't write yet")?;
+        if xmp.is_some_and(|i| !i.encoding.is_empty()) {
             return Err("has its XMP packet compressed, which PhotoMatch doesn't write yet".into());
         }
         let mut heif = Heif { meta, inner, iloc, iinf_version, iref_version, idat, primary, last_mdat, moov, exif: None, xmp: None };
-        heif.exif = exifs.first().map(|i| heif.item(b, i)).transpose()?;
-        heif.xmp = xmps.first().map(|i| heif.item(b, i)).transpose()?;
+        heif.exif = exif.map(|i| heif.item(b, i)).transpose()?;
+        heif.xmp = xmp.map(|i| heif.item(b, i)).transpose()?;
         Ok(heif)
     }
 
@@ -561,3 +604,102 @@ pub(crate) fn exif_parts(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
 
 /// The start of an Exif item made: the TIFF header's offset, past "Exif\0\0", as Apple writes it.
 pub(crate) const EXIF_PREFIX: &[u8] = b"\0\0\0\x06Exif\0\0";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A HEIF file made of `items`, each `(id, type, data)`, a "mime" item an XMP packet, item 1
+    /// the primary image; and `refs`, each `(kind, from, to)`, in "iref" where there are any.
+    fn made(items: &[(u32, &[u8; 4], &[u8])], refs: &[(&[u8; 4], u32, u32)]) -> Vec<u8> {
+        let ftyp = boxed(b"ftyp", b"heic\0\0\0\0mif1heic");
+        let pitm = boxed(b"pitm", &[0, 0, 0, 0, 0, 1]);
+        let mut iinf = vec![0, 0, 0, 0];
+        iinf.extend((items.len() as u16).to_be_bytes());
+        for &(id, kind, _) in items {
+            let mut c = vec![2, 0, 0, 0];
+            c.extend((id as u16).to_be_bytes());
+            c.extend([0, 0]);
+            c.extend(kind);
+            c.push(0);
+            if kind == b"mime" {
+                c.extend(b"application/rdf+xml\0");
+            }
+            iinf.extend(boxed(b"infe", &c));
+        }
+        let iinf = boxed(b"iinf", &iinf);
+        let iref = if refs.is_empty() {
+            Vec::new()
+        } else {
+            let list: Vec<u8> = refs.iter().flat_map(|&(kind, from, to)| boxed(kind, &[(from as u16).to_be_bytes(), 1u16.to_be_bytes(), (to as u16).to_be_bytes()].concat())).collect();
+            boxed(b"iref", &[&[0, 0, 0, 0][..], &list].concat())
+        };
+        // "iloc" of version 0: offsets and lengths of four bytes, no base offset, one extent each.
+        let meta_len = 12 + pitm.len() + iinf.len() + iref.len() + 16 + items.len() * 14;
+        let mut at = ftyp.len() + meta_len + 8;
+        let mut iloc = vec![0, 0, 0, 0, 0x44, 0];
+        iloc.extend((items.len() as u16).to_be_bytes());
+        for &(id, _, data) in items {
+            iloc.extend((id as u16).to_be_bytes());
+            iloc.extend([0, 0, 0, 1]);
+            iloc.extend((at as u32).to_be_bytes());
+            iloc.extend((data.len() as u32).to_be_bytes());
+            at += data.len();
+        }
+        let meta = boxed(b"meta", &[&[0, 0, 0, 0][..], &pitm, &iinf, &iref, &boxed(b"iloc", &iloc)].concat());
+        assert_eq!(meta.len(), meta_len);
+        let mdat = boxed(b"mdat", &items.iter().flat_map(|i| i.2.to_vec()).collect::<Vec<u8>>());
+        [ftyp, meta, mdat].concat()
+    }
+
+    const PHOTO: (u32, &[u8; 4], &[u8]) = (1, b"hvc1", b"the photo's pixels");
+    const EXIF: (u32, &[u8; 4], &[u8]) = (2, b"Exif", b"\0\0\0\x06Exif\0\0MM\0*\0\0\0\x08\0\0\0\0\0\0");
+    const ITS_XMP: (u32, &[u8; 4], &[u8]) = (3, b"mime", b"<x:xmpmeta>the photo's</x:xmpmeta>");
+    const GAIN_MAP: (u32, &[u8; 4], &[u8]) = (4, b"hvc1", b"the gain map's pixels");
+    const GAIN_MAP_XMP: (u32, &[u8; 4], &[u8]) = (5, b"mime", b"<x:xmpmeta>the gain map's</x:xmpmeta>");
+
+    /// An iPhone's photo: its Exif and XMP describe it, a gain map is its auxiliary image, and the
+    /// gain map's own XMP describes the gain map. The photo's XMP is the one written, the gain
+    /// map's left byte for byte, wherever each lies in the item list.
+    #[test]
+    fn the_photo_s_own_xmp_is_written_and_its_gain_map_s_left() {
+        for (own, other) in [(3, 5), (5, 3)] {
+            let refs = [(b"cdsc", 2, 1), (b"cdsc", own, 1), (b"auxl", 4, 1), (b"cdsc", other, 4)];
+            let file = made(&[PHOTO, EXIF, ITS_XMP, GAIN_MAP, GAIN_MAP_XMP], &refs);
+            let heif = Heif::parse(&file).unwrap();
+            assert_eq!(heif.exif.as_ref().map(|i| i.id), Some(2));
+            assert_eq!(heif.xmp.as_ref().map(|i| i.id), Some(own));
+
+            let longer = b"<x:xmpmeta>the photo's, with a title long enough to move</x:xmpmeta>".to_vec();
+            let (new, _, _) = heif.assemble(&file, None, Some(longer.clone())).unwrap();
+            let again = Heif::parse(&new).unwrap();
+            assert_eq!(again.xmp.as_ref().map(|i| (i.id, i.data.clone())), Some((own, longer)));
+            assert_eq!(again.image_items(&new), heif.image_items(&file), "the gain map's XMP and every image item the same");
+        }
+    }
+
+    /// Where only the gain map has XMP, the photo's is made, describing the photo, and the gain
+    /// map's is left as it is.
+    #[test]
+    fn the_photo_s_xmp_is_made_where_only_its_gain_map_has_one() {
+        let file = made(&[PHOTO, EXIF, GAIN_MAP, GAIN_MAP_XMP], &[(b"cdsc", 2, 1), (b"auxl", 4, 1), (b"cdsc", 5, 4)]);
+        let heif = Heif::parse(&file).unwrap();
+        assert!(heif.xmp.is_none());
+        let xmp = b"<x:xmpmeta>made</x:xmpmeta>".to_vec();
+        let (new, _, _) = heif.assemble(&file, None, Some(xmp.clone())).unwrap();
+        let again = Heif::parse(&new).unwrap();
+        assert_eq!(again.xmp.as_ref().map(|i| (i.id, i.data.clone())), Some((6, xmp)));
+        assert_eq!(again.image_items(&new), heif.image_items(&file));
+    }
+
+    /// A file without references: its one XMP packet is the photo's; two are refused, as two
+    /// that each describe the photo are.
+    #[test]
+    fn an_xmp_naming_nothing_is_the_photo_s_and_two_are_refused() {
+        let file = made(&[PHOTO, EXIF, ITS_XMP], &[]);
+        assert_eq!(Heif::parse(&file).unwrap().xmp.map(|i| i.id), Some(3));
+        let two = |refs: &[(&[u8; 4], u32, u32)]| Heif::parse(&made(&[PHOTO, EXIF, ITS_XMP, GAIN_MAP, GAIN_MAP_XMP], refs)).unwrap_err();
+        assert!(two(&[]).contains("two XMP packets"));
+        assert!(two(&[(b"cdsc", 3, 1), (b"cdsc", 5, 1)]).contains("two XMP packets"));
+    }
+}

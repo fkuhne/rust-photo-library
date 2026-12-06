@@ -17,7 +17,8 @@ What was known on 2026-12-06:
 
 **`edit::shift_time`, `set_position`, `set_text` and `remove_location` write a HEIC through `edit::heif`: an item's new data written where it lay when it fits, its length set and what's left zeroed; else added at the file's end, inside its last "mdat" where that ends the file, or a new "mdat", the item's "iloc" entry pointed at it and its old bytes zeroed. A missing Exif or XMP item, or one ExifTool emptied, is made: an "infe", an "iloc" entry and a "cdsc" reference to the primary image, "meta" growing and every offset into the file past it moved by its growth. macOS's decoder runs within an autorelease pool of its own.**
 
-- **What's left alone, with why:** two Exif items or two XMP packets, a compressed packet, an item in several extents, in another file, made of others, or protected, a box of 64-bit size within "meta", and an image sequence's "moov", whose offsets wouldn't move, where "meta" must grow.
+- **Which items,** amended on 2026-12-06 once an iPhone's photos were tried, which the first rule refused as having two XMP packets: the Exif and XMP items whose "cdsc" reference names the primary image; else the one item of its kind naming nothing, as a file without references has; else none, and one is made. An item describing another image, such as an iPhone's gain map's or depth map's XMP, is left with the image's data, byte for byte, as ExifTool writes the main image's packet of such a file (its forum, PhotoMatch's record 0100).
+- **What's left alone, with why:** two Exif items or two XMP packets that could each be the photo's, a compressed packet, an item in several extents, in another file, made of others, or protected, a box of 64-bit size within "meta", and an image sequence's "moov", whose offsets wouldn't move, where "meta" must grow.
 - **"iloc" written again** from what was read, and refused unless that gives back its bytes, so that every entry not written stays as it was; the item infos kept in their order, the new one last.
 - **No IPTC:** HEIF holds none; a text goes into EXIF and XMP.
 - **The checks,** as for a DNG: every other item's data byte for byte where it now lies, `kept` as (start in old, start in new, length); every detail not asked the same, read again; the file opening and making its thumbnail, but where Windows can't decode a HEIC without its extension and couldn't before the write either.
@@ -44,9 +45,10 @@ What was known on 2026-12-06:
 ## Assumptions to verify
 
 - [x] The two sample HEICs, six copies emptied by ExifTool and one with no item, take each edit, keep their image items byte for byte, read in ExifTool with no warning new, open in macOS's ImageIO with the same pixels, and undo byte for byte: the tests and the examples, 2026-12-06, see the inventory.
-- [ ] A HEIC from an iPhone, plain, Portrait, HDR and Live Photo, is written and opens in Photos and Preview, its gain map and depth kept: PhotoMatch's record 0100, when the owner sends them.
+- [ ] A HEIC from an iPhone, plain, Portrait, HDR and Live Photo, is written and opens in Photos and Preview, its gain map and depth kept: PhotoMatch's record 0100. On 2026-12-06, four from an iPhone 14 Pro, each with an HDR gain map, one a Portrait with its depth map, one a Live Photo: two refused at first, as above; once amended, each takes every edit and undoes byte for byte, ExifTool's `-validate` OK before and after, and macOS's ImageIO, Preview's reader, reads the photo's pixels, its gain map and its depth map byte for byte the same, the Live Photo's `ContentIdentifier` kept (see the inventory). Photos waits for PhotoMatch's owner's look.
 - [ ] Windows' decoder, with its HEIF and HEVC extensions, opens a HEIC written so: PhotoMatch's Windows test.
 
 ## Sources
 
 - PhotoMatch's record 0100; the pages above, read 2026-12-06; the samples walked by a script and read by ExifTool 13.55 the same day.
+- ExifTool's forum, an iPhone HEIC with two XMP packets, ExifTool writing the main image's (<https://exiftool.org/forum/index.php?msg=88767>), as PhotoMatch's record 0100 cites it; four iPhone 14 Pro photos, read by ExifTool 13.55 with `-v3`, 2026-12-06.

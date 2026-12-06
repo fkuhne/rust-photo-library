@@ -133,4 +133,8 @@ The work, as small steps in order. Each step names the decision records it depen
 
   Done on 2026-12-06: `panasonic`, a reader of Panasonic's `AFPointPosition` and `AFAreaSize` from the maker notes in an RW2's embedded JPEG, which LibRaw doesn't keep; `focus::point` takes them on the sensor's frame, turned as the photo is; the cache's focus point at version 3. 171 tests pass, 176 with `places`; the S5 II's, the GH7's and the S9's points read and drawn where the photos are sharp, the FZ8's and a manual-focus file's none. See the inventory, "Panasonic's focus point, 2026-12-06".
 
+- [x] 2.31 An iPhone's HEIC written, for PhotoMatch's plan step 6.12, once its owner's iPhone photos were tried: two of four refused, having an XMP packet for their gain map or depth map beside the photo's ([0034](0034-a-heic-s-exif-and-xmp-items-written-where-they-lie-or-at-its-end-made-where-missing.md), amended).
+
+  Done on 2026-12-06: `edit::heif` reads "iref" and writes the Exif and XMP items describing the primary image, else the one naming nothing, else makes one; the others left with the image's data. 3 new tests on HEIFs made in the test; 174 pass, 179 with `places`. Four iPhone 14 Pro photos take every edit, their gain maps and depth map byte for byte, read by ImageIO and ExifTool, undone byte for byte. See the inventory, "An iPhone's HEICs, 2026-12-06".
+
 - [ ] 2.2 PhotoDev on the library: its `library` module, `folder.rs` and `vendor` removed, its `edited` flag set after the library's listing, in PhotoDev's repository, with a record there that supersedes its 0008 for this code. Its tests, self-checks and originals test pass. Flips [0003](decisions/0003-private-now-written-so-it-can-be-opened.md) to Accepted, once every licence is listed.
