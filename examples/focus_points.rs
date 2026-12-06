@@ -1,9 +1,9 @@
 //! What each RAW file records of where the camera focused, as LibRaw reads its maker notes (for
 //! PhotoMatch's plan step 2.80): Sony's FocusLocation, Fujifilm's FocusPixel, Olympus's
 //! AFPointSelected, Pentax's AF points, and the AF data blocks LibRaw keeps for the others; and
-//! the point `focus::point` places, Panasonic's among them, read by the library itself. Prints
-//! them beside the image's sizes, and draws each point it can place over the large view into
-//! `<out>`, a cross, to look at.
+//! the point `focus::recorded` places, Panasonic's among them, read by the library itself, or the
+//! manual focus it reads. Prints them beside the image's sizes, and draws each point it can place
+//! over the large view into `<out>`, a box, to look at.
 //!
 //! cargo run --release --example focus_points -- <out> <folder or file>…
 
@@ -89,8 +89,8 @@ fn main() {
         // The library's own reading and its verdict, at Mid, drawn as the box an app shows.
         let _ = point;
         drop(image);
-        match photo_library::focus::point(&path) {
-            Ok(Some(found)) => {
+        match photo_library::focus::recorded(&path) {
+            Ok(photo_library::focus::Recorded::Point(found)) => {
                 let Some(shown) = cache.screen(&Readers, &path, SCREEN).ok().and_then(|(bytes, _)| image::load_from_memory(&bytes).ok()) else {
                     println!("   point {found:?}; no large view");
                     continue;
@@ -126,7 +126,8 @@ fn main() {
                 }
                 let _ = shown.save(out.join(format!("{name}.jpg")));
             }
-            Ok(None) => println!("   no focus point recorded"),
+            Ok(photo_library::focus::Recorded::Manual) => println!("   manual focus"),
+            Ok(photo_library::focus::Recorded::Nothing) => println!("   no focus point recorded"),
             Err(problem) => println!("   {problem:?}"),
         }
     }

@@ -285,23 +285,25 @@ impl ThumbCache {
     }
 
     /// Where the camera focused, and whether the photo is in focus there, at `level`, for an image
-    /// shown at `shown` (the library's step 2.16, record 0021): `None` where the file records no
-    /// point. RAW files only. Made once and kept.
-    pub fn focus_point(&self, path: &Path, shown: (u32, u32), level: crate::focus::Level) -> Result<Option<(crate::focus::Point, crate::focus::Verdict)>, Problem> {
+    /// shown at `shown` (the library's step 2.16, record 0021); or that it was focused by hand
+    /// (step 2.32, record 0036); or that the file records neither. RAW files only. Made once and kept.
+    pub fn focus_point(&self, path: &Path, shown: (u32, u32), level: crate::focus::Level) -> Result<crate::focus::Found, Problem> {
+        use crate::focus::{Found, Recorded};
         let name = focus_point_name(path, shown, level)?;
         let _turn = self.turn(name.clone())?;
         if let Some(kept) = std::fs::read(self.dir.join(&name)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
             return Ok(kept);
         }
         let found = if crate::raw::is_raw(path) {
-            match crate::focus::point(path)? {
+            match crate::focus::recorded(path)? {
                 // A file whose RAW data LibRaw can't unpack, as the Nikon Z 8's, keeps its point: it
                 // can't tell there (record 0022).
-                Some(point) => Some((point, crate::focus::judge_raw(path, shown, level, &point).unwrap_or(crate::focus::Verdict::CantTell))),
-                None => None,
+                Recorded::Point(point) => Found::Point { point, verdict: crate::focus::judge_raw(path, shown, level, &point).unwrap_or(crate::focus::Verdict::CantTell) },
+                Recorded::Manual => Found::Manual,
+                Recorded::Nothing => Found::Nothing,
             }
         } else {
-            None
+            Found::Nothing
         };
         if let Ok(bytes) = serde_json::to_vec(&found) {
             self.keep(&name, &bytes);
@@ -309,9 +311,8 @@ impl ThumbCache {
         Ok(found)
     }
 
-    /// The focus point and its verdict if they're judged already, without judging them: `Some(None)`
-    /// for a file known to record none.
-    pub fn cached_focus_point(&self, path: &Path, shown: (u32, u32), level: crate::focus::Level) -> Option<Option<(crate::focus::Point, crate::focus::Verdict)>> {
+    /// The focus point and its verdict if they're judged already, without judging them.
+    pub fn cached_focus_point(&self, path: &Path, shown: (u32, u32), level: crate::focus::Level) -> Option<crate::focus::Found> {
         let bytes = std::fs::read(self.dir.join(focus_point_name(path, shown, level).ok()?)).ok()?;
         serde_json::from_slice(&bytes).ok()
     }
@@ -523,8 +524,9 @@ fn focus_name(path: &Path, shown: (u32, u32), level: crate::focus::Level, colour
 }
 
 /// The version of the focus point's verdict, as `FOCUS_VERSION`; 3 since Panasonic's points are read,
-/// so that a Panasonic file kept as having none is read again.
-const FOCUS_POINT_VERSION: u32 = 3;
+/// so that a Panasonic file kept as having none is read again; 4 since manual focus is read, kept
+/// as `focus::Found`.
+const FOCUS_POINT_VERSION: u32 = 4;
 
 fn focus_point_name(path: &Path, shown: (u32, u32), level: crate::focus::Level) -> Result<String, Problem> {
     Ok(format!("{}-fpoint-v{FOCUS_POINT_VERSION}-{}-{}x{}.json", cache_key(path)?, level.name(), shown.0, shown.1))

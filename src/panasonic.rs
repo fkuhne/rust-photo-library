@@ -2,16 +2,21 @@
 //! from an RW2 file's embedded JPEG, IFD0's tag 0x002E, whose EXIF holds them. Their header is
 //! "Panasonic\0\0\0", their directory 12 bytes in, its offsets from the EXIF block's start, in its
 //! byte order or the other (ExifTool 13.55's `MakerNotes.pm`); the tags as ExifTool's
-//! `Panasonic.pm` names them.
+//! `Panasonic.pm` names them. The focus mode with the point, for manual focus (step 2.32, record 0036).
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+use crate::ifd::Order;
+
 /// IFD0's entry holding the embedded JPEG, in an RW2.
 const JPG_FROM_RAW: u16 = 0x002E;
 const EXIF_POINTER: u16 = 0x8769;
 const MAKER_NOTE: u16 = 0x927C;
+/// How the camera focused: 2 is manual; 1 auto, 4 to 8 AF modes (ExifTool 13.55's `Panasonic.pm`).
+const FOCUS_MODE: u16 = 0x0007;
+const MANUAL: u16 = 2;
 /// The middle of the main AF area, x and y in shares of the frame, 0.0 to 1.0.
 const AF_POINT_POSITION: u16 = 0x004D;
 /// The AF area's width and height in shares of the frame, on recent bodies.
@@ -20,7 +25,7 @@ const HEADER: &[u8] = b"Panasonic\0\0\0";
 /// The most of the embedded JPEG read for its EXIF: one APP1 segment's 64 KB, and room for what
 /// may come before it.
 const HEAD: usize = 256 * 1024;
-/// The most entries a directory is taken to hold: more means the other byte order, or a damaged one.
+/// The most entries IFD0 is taken to hold, as `ifd`'s directories.
 const MOST_ENTRIES: usize = 1000;
 
 /// Where the camera focused, as the sensor sees the frame, and the AF area's size where recorded.
@@ -31,12 +36,20 @@ pub(crate) struct Af {
     pub size: Option<(f64, f64)>,
 }
 
-/// The AF point of an RW2 file, or of Panasonic's older RAW, which has the same signature. `None`
-/// where the file has none: manual focus, which records "n/a", 4294967295/1024 for each, and "none",
-/// 16777216; a point outside its frame, or zeros; a file that isn't an RW2, or is damaged.
-pub(crate) fn af(path: &Path) -> Option<Af> {
+/// What the maker notes say of the focus: whether it was manual, and the AF point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Focus {
+    pub manual: bool,
+    pub af: Option<Af>,
+}
+
+/// The focus of an RW2 file, or of Panasonic's older RAW, which has the same signature; `None` where
+/// the file has no Panasonic maker notes: a file that isn't an RW2, or is damaged. Its point is
+/// `None` where it has none: manual focus, which records "n/a", 4294967295/1024 for each, and
+/// "none", 16777216; a point outside its frame, or zeros.
+pub(crate) fn focus(path: &Path) -> Option<Focus> {
     let block = exif_block(path)?;
-    af_in(&block)
+    focus_in(&block)
 }
 
 /// The embedded JPEG's EXIF block, from its TIFF header: read by seeking, as the RW2's raw data, 20
@@ -95,13 +108,9 @@ fn app1_exif(jpeg: &[u8]) -> Option<&[u8]> {
     }
 }
 
-/// The AF point in an EXIF block whose maker notes are Panasonic's.
-fn af_in(block: &[u8]) -> Option<Af> {
-    let order = Order(match block.get(..2)? {
-        b"II" => true,
-        b"MM" => false,
-        _ => return None,
-    });
+/// The focus in an EXIF block whose maker notes are Panasonic's.
+fn focus_in(block: &[u8]) -> Option<Focus> {
+    let order = Order::of(block)?;
     if order.u16(block, 2)? != 42 {
         return None;
     }
@@ -114,62 +123,22 @@ fn af_in(block: &[u8]) -> Option<Af> {
     let dir = note + HEADER.len();
     // ExifTool takes the notes' byte order as unknown: the one whose entry count fits.
     let notes = [order, Order(!order.0)].into_iter().find(|o| o.entries(block, dir).is_some())?;
+    let manual = notes.find(block, dir, FOCUS_MODE).and_then(|e| notes.short(block, e)) == Some(MANUAL);
     let pair = |tag| notes.rationals(block, notes.find(block, dir, tag)?);
-    let (x, y) = pair(AF_POINT_POSITION)?;
-    if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) || (x, y) == (0.0, 0.0) {
-        return None;
-    }
-    let size = pair(AF_AREA_SIZE).filter(|&(w, h)| w > 0.0 && w <= 1.0 && h > 0.0 && h <= 1.0);
-    Some(Af { x, y, size })
-}
-
-/// A byte order: little-endian where true.
-#[derive(Clone, Copy)]
-struct Order(bool);
-
-impl Order {
-    fn u16(self, bytes: &[u8], at: usize) -> Option<u16> {
-        let b = [*bytes.get(at)?, *bytes.get(at + 1)?];
-        Some(if self.0 { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
-    }
-
-    fn u32(self, bytes: &[u8], at: usize) -> Option<u32> {
-        let b: [u8; 4] = bytes.get(at..at + 4)?.try_into().ok()?;
-        Some(if self.0 { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
-    }
-
-    /// A directory's entry count, where it and its entries lie in the block.
-    fn entries(self, block: &[u8], dir: usize) -> Option<usize> {
-        let count = usize::from(self.u16(block, dir)?);
-        (count > 0 && count <= MOST_ENTRIES && dir + 2 + count * 12 <= block.len()).then_some(count)
-    }
-
-    /// Where the entry with `tag` lies in the directory at `dir`.
-    fn find(self, block: &[u8], dir: usize, tag: u16) -> Option<usize> {
-        (0..self.entries(block, dir)?).map(|i| dir + 2 + i * 12).find(|&e| self.u16(block, e) == Some(tag))
-    }
-
-    /// Two unsigned rationals, as numbers; none where the entry holds other than two, or one over 0.
-    fn rationals(self, block: &[u8], entry: usize) -> Option<(f64, f64)> {
-        const RATIONAL: u16 = 5;
-        if self.u16(block, entry + 2)? != RATIONAL || self.u32(block, entry + 4)? != 2 {
-            return None;
-        }
-        let at = self.u32(block, entry + 8)? as usize;
-        let ratio = |i: usize| -> Option<f64> {
-            let (n, d) = (self.u32(block, at + i * 8)?, self.u32(block, at + i * 8 + 4)?);
-            (d != 0).then(|| f64::from(n) / f64::from(d))
-        };
-        Some((ratio(0)?, ratio(1)?))
-    }
+    let af = pair(AF_POINT_POSITION).filter(|&(x, y)| (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) && (x, y) != (0.0, 0.0)).map(|(x, y)| {
+        let size = pair(AF_AREA_SIZE).filter(|&(w, h)| w > 0.0 && w <= 1.0 && h > 0.0 && h <= 1.0);
+        Af { x, y, size }
+    });
+    Some(Focus { manual, af })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// An EXIF block, little-endian or not, whose maker notes hold `tags`, each two rationals.
-    fn block(little: bool, tags: &[(u16, [(u32, u32); 2])]) -> Vec<u8> {
+    /// An EXIF block, little-endian or not, whose maker notes hold the focus mode `mode`, if any, and
+    /// `tags`, each two rationals.
+    fn block(little: bool, mode: Option<u16>, tags: &[(u16, [(u32, u32); 2])]) -> Vec<u8> {
         let o = |v: u32| if little { v.to_le_bytes() } else { v.to_be_bytes() };
         let s = |v: u16| if little { v.to_le_bytes() } else { v.to_be_bytes() };
         let mut b = Vec::new();
@@ -184,7 +153,8 @@ mod tests {
         b.extend_from_slice(&o(26));
         b.extend_from_slice(&o(0));
         // The Exif directory at 26: the maker notes, at 44.
-        let notes_len = 12 + 2 + tags.len() * 12 + tags.len() * 16;
+        let entries = tags.len() + usize::from(mode.is_some());
+        let notes_len = 12 + 2 + entries * 12 + tags.len() * 16;
         b.extend_from_slice(&s(1));
         b.extend_from_slice(&s(MAKER_NOTE));
         b.extend_from_slice(&s(7));
@@ -193,8 +163,16 @@ mod tests {
         b.extend_from_slice(&o(0));
         assert_eq!(b.len(), 44);
         b.extend_from_slice(HEADER);
-        b.extend_from_slice(&s(tags.len() as u16));
-        let values = 44 + 12 + 2 + tags.len() * 12;
+        b.extend_from_slice(&s(entries as u16));
+        if let Some(mode) = mode {
+            // A short, held in the entry, its last two bytes empty.
+            b.extend_from_slice(&s(FOCUS_MODE));
+            b.extend_from_slice(&s(3));
+            b.extend_from_slice(&o(1));
+            b.extend_from_slice(&s(mode));
+            b.extend_from_slice(&[0, 0]);
+        }
+        let values = 44 + 12 + 2 + entries * 12;
         for (i, (tag, _)) in tags.iter().enumerate() {
             b.extend_from_slice(&s(*tag));
             b.extend_from_slice(&s(5));
@@ -208,6 +186,14 @@ mod tests {
             }
         }
         b
+    }
+
+    fn af_in(block: &[u8]) -> Option<Af> {
+        focus_in(block).and_then(|f| f.af)
+    }
+
+    fn af(path: &Path) -> Option<Af> {
+        focus(path).and_then(|f| f.af)
     }
 
     /// An RW2 file's start, its IFD0 holding the JPEG with `exif`.
@@ -236,21 +222,33 @@ mod tests {
     fn the_point_and_the_area_are_read_in_either_byte_order_and_n_a_is_none() {
         let s9 = [(AF_POINT_POSITION, [(558, 1024), (452, 1024)]), (AF_AREA_SIZE, [(46, 1024), (60, 1024)])];
         for little in [true, false] {
-            let af = af_in(&block(little, &s9)).unwrap();
+            let af = af_in(&block(little, None, &s9)).unwrap();
             assert!((af.x - 0.545).abs() < 1e-3 && (af.y - 0.441).abs() < 1e-3, "{af:?}");
             let (w, h) = af.size.unwrap();
             assert!((w - 46.0 / 1024.0).abs() < 1e-9 && (h - 60.0 / 1024.0).abs() < 1e-9);
         }
         // Manual focus: both "n/a".
-        assert_eq!(af_in(&block(true, &[(AF_POINT_POSITION, [NA, NA]), (AF_AREA_SIZE, [NA, NA])])), None);
+        assert_eq!(af_in(&block(true, None, &[(AF_POINT_POSITION, [NA, NA]), (AF_AREA_SIZE, [NA, NA])])), None);
         // "none", and zeros.
-        assert_eq!(af_in(&block(true, &[(AF_POINT_POSITION, [(16_777_216, 1), (16_777_216, 1)])])), None);
-        assert_eq!(af_in(&block(true, &[(AF_POINT_POSITION, [(0, 1), (0, 1)])])), None);
+        assert_eq!(af_in(&block(true, None, &[(AF_POINT_POSITION, [(16_777_216, 1), (16_777_216, 1)])])), None);
+        assert_eq!(af_in(&block(true, None, &[(AF_POINT_POSITION, [(0, 1), (0, 1)])])), None);
         // An older body: the point, no area.
-        let older = af_in(&block(true, &[(AF_POINT_POSITION, [(1, 2), (1, 2)])])).unwrap();
+        let older = af_in(&block(true, None, &[(AF_POINT_POSITION, [(1, 2), (1, 2)])])).unwrap();
         assert_eq!((older.x, older.y, older.size), (0.5, 0.5, None));
-        let no_area = af_in(&block(true, &[(AF_POINT_POSITION, [(1, 2), (1, 2)]), (AF_AREA_SIZE, [NA, NA])])).unwrap();
+        let no_area = af_in(&block(true, None, &[(AF_POINT_POSITION, [(1, 2), (1, 2)]), (AF_AREA_SIZE, [NA, NA])])).unwrap();
         assert_eq!(no_area.size, None);
+    }
+
+    #[test]
+    fn manual_focus_is_read_beside_the_point_in_either_byte_order() {
+        let na = [(AF_POINT_POSITION, [NA, NA]), (AF_AREA_SIZE, [NA, NA])];
+        for little in [true, false] {
+            assert_eq!(focus_in(&block(little, Some(MANUAL), &na)), Some(Focus { manual: true, af: None }), "the S9's, in manual focus");
+            let afs = focus_in(&block(little, Some(6), &[(AF_POINT_POSITION, [(1, 2), (1, 2)])])).unwrap();
+            assert!(!afs.manual && afs.af.is_some(), "AF-S: {afs:?}");
+        }
+        // No focus mode, as an older body's: not manual.
+        assert_eq!(focus_in(&block(true, None, &na)), Some(Focus { manual: false, af: None }));
     }
 
     #[test]
@@ -258,14 +256,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("photo-library-panasonic-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("made.rw2");
-        std::fs::write(&path, rw2(&block(true, &[(AF_POINT_POSITION, [(1, 4), (3, 4)])]))).unwrap();
+        std::fs::write(&path, rw2(&block(true, None, &[(AF_POINT_POSITION, [(1, 4), (3, 4)])]))).unwrap();
         assert_eq!(af(&path), Some(Af { x: 0.25, y: 0.75, size: None }));
         // A TIFF of 42, a JPEG, or no maker notes: none.
-        let mut tiff = rw2(&block(true, &[(AF_POINT_POSITION, [(1, 4), (3, 4)])]));
+        let mut tiff = rw2(&block(true, None, &[(AF_POINT_POSITION, [(1, 4), (3, 4)])]));
         tiff[2] = 42;
         std::fs::write(&path, tiff).unwrap();
         assert_eq!(af(&path), None);
-        let mut other = block(true, &[(AF_POINT_POSITION, [(1, 4), (3, 4)])]);
+        let mut other = block(true, None, &[(AF_POINT_POSITION, [(1, 4), (3, 4)])]);
         other[44..53].copy_from_slice(b"Leica\0\0\0\0");
         std::fs::write(&path, rw2(&other)).unwrap();
         assert_eq!(af(&path), None);
@@ -292,5 +290,7 @@ mod tests {
         assert!(middle(gh7.x, gh7.y), "{gh7:?}");
         assert!(gh7.size.is_some());
         assert_eq!(af(&dir.join("older-formats/Panasonic-DMC-FZ8.RAW")), None);
+        // Both focused by AF: "Auto" and "Auto, Continuous", ExifTool says.
+        assert!(!focus(&s5).unwrap().manual && !focus(&dir.join("other-makers/Panasonic-DC-GH7.RW2")).unwrap().manual);
     }
 }

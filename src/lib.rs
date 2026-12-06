@@ -28,8 +28,14 @@ pub mod focus;
 pub mod files;
 /// A position as text: written as XMP and EXIF have it, read as photographers paste it (record 0030).
 pub mod gps;
-// Panasonic's maker notes, which LibRaw doesn't keep, for `focus::point` (the library's step 2.30,
-// record 0035).
+// A TIFF directory inside a block of bytes, for the maker notes LibRaw doesn't keep (the library's
+// steps 2.30 and 2.32).
+mod ifd;
+// Nikon's focus mode, which LibRaw doesn't keep, for `focus::recorded` (the library's step 2.32,
+// record 0036).
+mod nikon;
+// Panasonic's maker notes, which LibRaw doesn't keep, for `focus::recorded` (the library's steps
+// 2.30 and 2.32, records 0035 and 0036).
 mod panasonic;
 /// A folder's photos, with its subfolders, and what in it couldn't be opened (record 0007).
 pub mod folder;

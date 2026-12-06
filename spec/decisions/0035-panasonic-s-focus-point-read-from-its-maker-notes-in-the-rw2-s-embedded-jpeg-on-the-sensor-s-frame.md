@@ -36,11 +36,12 @@ What was known on 2026-12-06:
 - **PhotoMatch shows Panasonic's focus point,** with its verdict, in the photo view and in Compare, once it takes this commit.
 - **Every photo's point is judged once more,** as the cache's version changed: a RAW file's unpacking, about 250 ms, when the photo is next shown with its focus point.
 - **Leica's bodies made by Panasonic** aren't read: their maker notes start otherwise, and no sample has one.
+- **A file focused by hand** reads as manual focus since [0036](0036-manual-focus-read-from-each-maker-s-focus-mode-and-told-in-place-of-any-point-the-file-keeps.md), from the same maker notes' FocusMode.
 
 ## Assumptions to verify
 
 - [x] The S5 II's, the GH7's and the S9's points are read, the S9's turned onto its portrait photo, and boxes drawn where the photos are sharp; the FZ8's and the S9's manual-focus file have none: `examples/focus_points.rs` and the tests, 2026-12-06.
-- [ ] A landscape photo from the S9, and one turned the other way, its point away from the middle, falls where the photo is sharp: PhotoMatch's owner's files, when they come.
+- [ ] A landscape photo from the S9, and one turned the other way, its point away from the middle, falls where the photo is sharp. PhotoMatch's owner has no more Lumix files (2026-12-06): open until a tester's come.
 - [ ] A Panasonic JPEG, or an RW2 shot at 4:3 or 16:9, records its point on the frame as shot: no sample.
 
 ## Sources

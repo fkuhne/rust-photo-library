@@ -319,3 +319,26 @@ Four photos from PhotoMatch's owner's iPhone 14 Pro, for record 0034's second as
 - **Read by macOS's ImageIO,** through Python's Quartz bindings: each photo's pixels decoded at full size, its gain map's data and the Portrait's disparity map byte for byte the originals'; of the property groups, only `{Exif}`'s four times and zones, `{TIFF}`'s Artist, Copyright and ImageDescription, `{GPS}` and `{IPTC}` changed, `{MakerApple}` the same. ImageIO on macOS 14.3 has no ISO gain map type to ask for.
 - **ExifTool:** `-validate` OK before and after; each edit read back as written; the Live Photo's `ContentIdentifier`, the HDR headroom and gain the same.
 - **Not checked here:** Apple's Photos, at PhotoMatch's owner's look; Windows' reader, at PhotoMatch's Windows test.
+
+## Manual focus, 2026-12-06
+
+A file focused by hand read as such, from its maker's focus mode ([record 0036](../spec/decisions/0036-manual-focus-read-from-each-maker-s-focus-mode-and-told-in-place-of-any-point-the-file-keeps.md)), for PhotoMatch's owner, whose Lumix S9's file focused by hand showed "No focus point in this file". Measured on the planning Mac, a MacBook Air (Mac15,12), Apple M3, 8 GB, macOS 14.3, with ExifTool 13.55.
+
+- **What ExifTool reads,** `exiftool -T -FileName -Make -Model -FocusMode` over the samples' three RAW folders: "Manual" in the D850, the P1000 and the α9 III, "Manual Focus (3)" in the PowerShot G1; AF or no mode in every other file, among them "AF-S" and "AF-C" in the Z 6II and the Z 8, "Auto" in the X-T5 and the X100VI, "Single AF; S-AF" in the OM-1, "AF-S (Focus-priority)" in the K-3 III, "Auto, Continuous" in the S5 II. The owner's S9: PGSS3459 "Manual", PGSS3458 AF.
+- **What the library reads,** `focus::recorded`, through the test `the_samples_manual_focus_is_read_where_exiftool_reads_it` and the example:
+
+  ```sh
+  cargo run --release --example focus_points -- <out> <files>
+  ```
+
+  | File | Read |
+  |---|---|
+  | D850, P1000, α9 III, PowerShot G1, S9 PGSS3459 | manual focus |
+  | S9 PGSS3458 | its point, 0.559, 0.545, in focus |
+  | Z 6II | its point, 0.500, 0.500, can't tell |
+  | S5 II, α1 | their points at the middle, in focus |
+
+  Before, the D850's and the α9 III's points at the middle were drawn and judged, "can't tell" and "in focus", though focused by hand.
+- **What Nikon's costs:** the metadata reader's walk of the file to find its maker notes, under 10 ms for the D850, the Z 8 and the P1000, the reading example's whole run included, the files in the disk's cache.
+- **The tests:** Panasonic's focus mode beside its point, in both byte orders; Nikon's text, held in its entry or past it, in both byte orders, padded with spaces, another kind of maker notes and a cut-off one; the samples' Nikons and RW2s. 178 tests pass, 183 with `places`.
+- **Not checked:** a Fujifilm, Olympus, OM System, Pentax or Ricoh file focused by hand, and Canon's 6; no sample has one.

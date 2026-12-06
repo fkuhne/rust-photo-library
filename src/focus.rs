@@ -99,22 +99,62 @@ const SOFT_SHARE: f64 = 0.03;
 /// fewer than this share of the soft ones: a box with those can't tell.
 const STEEP_OF_SOFT: f64 = 0.25;
 
-/// Where a RAW file's camera focused, from its maker notes as LibRaw reads them: Sony's
-/// `FocusLocation`, its frame's width and height and the point's x and y; Fujifilm's `FocusPixel`,
-/// over its embedded JPEG's size, as the Exif image size gives it for a RAF file; Olympus's
-/// `AFPointSelected`, a box in shares of the frame; Canon's and Nikon's AF blocks, as `af` reads
-/// them (the library's step 2.17, record 0022), with the AF area's size where they record one;
-/// Panasonic's `AFPointPosition` and `AFAreaSize`, shares of the frame as the sensor sees it, read
-/// by `panasonic` as LibRaw doesn't keep them (the library's step 2.30, record 0035). Turned as the
-/// photo is. `None` where none is recorded, zeros or a point outside its frame; and for every
-/// other maker.
+/// What a RAW file records of its focus (the library's step 2.32, record 0036).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Recorded {
+    /// The point the camera focused on.
+    Point(Point),
+    /// Focused by hand, as the file says: any point it keeps, as a D850's or an α9 III's in the
+    /// middle, isn't where the photographer focused.
+    Manual,
+    /// Neither: no point recorded, zeros or a point outside its frame; or a maker not read.
+    Nothing,
+}
+
+/// What a photo's focus point comes to, as `ThumbCache::focus_point` keeps it: the camera's point
+/// and whether the photo is in focus inside its box; focused by hand; or nothing recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Found {
+    Point { point: Point, verdict: Verdict },
+    Manual,
+    Nothing,
+}
+
+/// Where a RAW file's camera focused, as `recorded` finds it; `None` for manual focus too.
 pub fn point(path: &Path) -> Result<Option<Point>, Problem> {
+    Ok(match recorded(path)? {
+        Recorded::Point(point) => Some(point),
+        Recorded::Manual | Recorded::Nothing => None,
+    })
+}
+
+/// What a RAW file's camera recorded of its focus, from its maker notes as LibRaw reads them.
+///
+/// Manual focus first, where the file says so (record 0036): Canon's FocusMode 3 or 6; Sony's 0,
+/// as LibRaw reads it from Sony's several tags; Fujifilm's 1; Olympus's and OM System's 10, "MF",
+/// not S-AF+MF; Pentax's and Ricoh's 3, or 0x8003 with macro; Nikon's "MANUAL" and Panasonic's 2,
+/// read by `nikon` and `panasonic` as LibRaw doesn't keep them. Codes as ExifTool 13.55's tables
+/// name them.
+///
+/// Else the point: Sony's `FocusLocation`, its frame's width and height and the point's x and y;
+/// Fujifilm's `FocusPixel`, over its embedded JPEG's size, as the Exif image size gives it for a
+/// RAF file; Olympus's `AFPointSelected`, a box in shares of the frame; Canon's and Nikon's AF
+/// blocks, as `af` reads them (the library's step 2.17, record 0022), with the AF area's size where
+/// they record one; Panasonic's `AFPointPosition` and `AFAreaSize`, shares of the frame as the
+/// sensor sees it (the library's step 2.30, record 0035). Turned as the photo is. Nothing where
+/// none is recorded, zeros or a point outside its frame; and for every other maker.
+pub fn recorded(path: &Path) -> Result<Recorded, Problem> {
     let mut image = raw::open(path)?;
     let ptr: *mut rsraw_sys::libraw_data_t = image.as_mut();
     // SAFETY: LibRaw's own data, opened, read only here.
     let data: &rsraw_sys::libraw_data_t = unsafe { &*ptr };
     let text = |chars: &[std::os::raw::c_char]| -> String { chars.iter().take_while(|c| **c != 0).map(|c| *c as u8 as char).collect() };
     let (make, model) = (text(&data.idata.make), text(&data.idata.model));
+    let panasonic = make.starts_with("Panasonic").then(|| crate::panasonic::focus(path)).flatten();
+    if panasonic.is_some_and(|f| f.manual) || manual(data, &make, path) {
+        return Ok(Recorded::Manual);
+    }
     // The point in shares of the frame as the sensor sees it, and that frame's width over height.
     let (sensor, size) = if make.starts_with("Canon") {
         let found = af_block(data, &[0x0026, 0x003c]).and_then(|(block, little, _)| af::canon(block, little, &model));
@@ -124,12 +164,40 @@ pub fn point(path: &Path) -> Result<Option<Point>, Problem> {
         (found.map(|b| (b.x, b.y, b.aspect)), found.and_then(|b| b.size))
     } else if make.starts_with("Panasonic") {
         let (w, h) = (data.sizes.width as f64, data.sizes.height as f64);
-        let found = crate::panasonic::af(path).filter(|_| w > 0.0 && h > 0.0);
+        let found = panasonic.and_then(|f| f.af).filter(|_| w > 0.0 && h > 0.0);
         (found.map(|af| (af.x, af.y, w / h)), found.and_then(|af| af.size))
     } else {
         (point_of_others(data, &make), None)
     };
-    Ok(sensor.map(|(x, y, aspect)| upright_point(x, y, aspect, size, data.sizes.flip)))
+    Ok(match sensor {
+        Some((x, y, aspect)) => Recorded::Point(upright_point(x, y, aspect, size, data.sizes.flip)),
+        None => Recorded::Nothing,
+    })
+}
+
+/// Whether the file says it was focused by hand, for every maker but Panasonic, whose maker notes
+/// `recorded` reads with its point. LibRaw starts `shootinginfo.FocusMode` at -1 and its makers'
+/// own fields at 0xFFFF, so that a mode not recorded is never manual. Asahi's older codes, where 3
+/// is Infinity, don't arise: LibRaw reads no Asahi camera.
+fn manual(data: &rsraw_sys::libraw_data_t, make: &str, path: &Path) -> bool {
+    let notes = &data.makernotes;
+    let mode = data.shootinginfo.FocusMode;
+    let is = |names: &[&str]| names.iter().any(|n| make.starts_with(n));
+    if is(&["Canon"]) {
+        matches!(mode, 3 | 6)
+    } else if is(&["Sony"]) {
+        mode == 0
+    } else if is(&["Fujifilm", "FUJIFILM"]) {
+        notes.fuji.FocusMode == 1
+    } else if is(&["Olympus", "OM "]) {
+        notes.olympus.FocusMode[0] == 10
+    } else if is(&["Pentax", "PENTAX", "Ricoh", "RICOH"]) {
+        matches!(notes.pentax.FocusMode[0], 0x0003 | 0x8003)
+    } else if is(&["Nikon", "NIKON"]) {
+        crate::nikon::manual(path)
+    } else {
+        false
+    }
 }
 
 /// A maker's AF block of one of `tags`, as LibRaw keeps it: its bytes, whether little-endian, and
@@ -882,6 +950,33 @@ mod tests {
         let values: Vec<f32> = (0..SIZE * SIZE).map(|i| if i % SIZE < SIZE / 2 { 40.0 } else { 70.0 } + 0.5 * noise.normal()).collect();
         let plane = Plane { width: SIZE, height: SIZE, values, range: 128.0, least: 128.0 * LEAST_DETAIL };
         assert_eq!(verdict(&plane, (SIZE, SIZE), Level::Mid, (0.5, 0.5, 0.06, 0.06)), Verdict::CantTell);
+    }
+
+    /// The samples, where they're found: manual focus read exactly where ExifTool 13.55 reads it, in
+    /// the D850, the P1000, the α9 III and the PowerShot G1; every other RAW file's AF, or nothing.
+    #[test]
+    fn the_samples_manual_focus_is_read_where_exiftool_reads_it() {
+        let Some(dir) = std::env::var_os("PHOTO_SAMPLES").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Pictures/photomatch-samples"))) else {
+            return;
+        };
+        if !dir.join("other-makers").exists() {
+            return;
+        }
+        let manual = ["Nikon-D850.NEF", "Nikon-COOLPIX-P1000.NRW", "ILCE-9M3.ARW", "Canon-PowerShot-G1.CRW"];
+        let mut read = Vec::new();
+        for folder in ["sony-arw", "other-makers", "older-formats"] {
+            for entry in std::fs::read_dir(dir.join(folder)).unwrap().flatten() {
+                let path = entry.path();
+                if !raw::is_raw(&path) {
+                    continue;
+                }
+                let name = path.file_name().unwrap().to_string_lossy().to_string();
+                let found = recorded(&path).unwrap_or_else(|p| panic!("{name}: {p:?}"));
+                assert_eq!(found == Recorded::Manual, manual.contains(&name.as_str()), "{name}: {found:?}");
+                read.push(name);
+            }
+        }
+        assert!(manual.iter().all(|m| read.iter().any(|r| r == m)), "{read:?}");
     }
 
     #[test]
