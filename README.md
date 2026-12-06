@@ -8,6 +8,7 @@ It holds what those apps had been copying from one another, in one place, with i
 - **Thumbnails,** from a RAW file's embedded previews or the image itself, cached on disk, and RAW data developed at full size where a camera's preview is too small.
 - **Ratings in XMP sidecars:** pick, stars, colour label and keywords, written beside each RAW file as Lightroom Classic writes them, everything else in a sidecar kept, and another app's changes taken in.
 - **Files handled safely:** moving, copying, renaming and the Trash, each photo with its JPEG and its sidecar, never written over another file, and undone. The originals are never changed.
+- **A photo's details edited:** its capture time, its place, its title, caption, author and copyright, and its camera's details, written into a JPEG's, a DNG's or a HEIC's own file, or a RAW file's sidecar; the image data and every detail not asked for checked the same before a file is replaced, and every edit undone from a journal. A RAW file is never written.
 - **Checking photos from their RAW data,** not their previews:
   - **clipping:** the highlights that clip and the shadows that sink, from the sensor's own values;
   - **focus peaking:** where a photo is in focus and still, judged against the sensor's own noise in each band of brightness, so that sharpening isn't taken for focus, nor a blur of motion's streaks;
@@ -16,7 +17,7 @@ It holds what those apps had been copying from one another, in one place, with i
 - **Where a photo was taken,** named offline: its town, region and country, from GeoNames' places, with the feature `places`.
 - **Folder listing,** with a RAW file and the JPEG shot beside it shown as one photo.
 
-About 7,200 lines of Rust, with 97 tests, 101 with `places`.
+About 16,700 lines of Rust, with 188 tests, 5 of them with `places`.
 
 ## Building and testing
 
@@ -49,6 +50,7 @@ cargo run --release --example shift_jpeg -- <copies> <minutes> [zone]  # JPEGs',
 cargo run --release --features places --example set_place -- <copies> <town or position>  # JPEGs', DNGs' and HEICs' positions set, timed, and the town search; use copies
 cargo run --release --example set_text -- <copies> <title|caption|author|copyright> [<text>]  # JPEGs', DNGs' and HEICs' texts set, or removed without one, timed; use copies
 cargo run --release --example remove_location -- <copies>  # JPEGs', DNGs' and HEICs' locations removed, the position and the place's name, timed; use copies
+cargo run --release --example set_camera -- <copies> <make|model|lens|aperture|shutter|iso|focal> [<value>]  # RAW files' sidecars', JPEGs', DNGs' and HEICs' camera details set, or removed without one, timed; use copies
 ```
 
 ## How it's worked on

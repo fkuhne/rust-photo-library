@@ -26,8 +26,10 @@ const EXIF_POINTER: u16 = 0x8769;
 const GPS_POINTER: u16 = 0x8825;
 const BYTE: u16 = 1;
 const ASCII: u16 = 2;
+const SHORT: u16 = 3;
 const LONG: u16 = 4;
 const RATIONAL: u16 = 5;
+const SRATIONAL: u16 = 10;
 
 pub(crate) struct Block {
     pub bytes: Vec<u8>,
@@ -177,6 +179,40 @@ impl Block {
     pub(crate) fn set_rationals(&mut self, d: Dir, tag: u16, values: &[(u32, u32)]) -> Result<(), String> {
         let value: Vec<u8> = values.iter().flat_map(|&(n, den)| [self.u32_bytes(n), self.u32_bytes(den)].concat()).collect();
         self.set(d, tag, RATIONAL, values.len() as u32, &value)
+    }
+
+    /// A number's first value, a SHORT's, a LONG's, a RATIONAL's or an SRATIONAL's, as the reader
+    /// gives it; none if the block hasn't it, it's another type, or a ratio over 0 (the camera's
+    /// details, record 0037).
+    pub(crate) fn number(&self, d: Dir, tag: u16) -> Option<f64> {
+        let entry = self.find(self.dir_at(d)?, tag)?;
+        let (at, len) = self.value_of(entry)?;
+        let ratio = |n: f64, den: f64| (den != 0.0).then(|| n / den);
+        match self.u16(entry + 2) {
+            SHORT if len >= 2 => Some(f64::from(self.u16(at))),
+            LONG if len >= 4 => Some(f64::from(self.u32(at))),
+            RATIONAL if len >= 8 => ratio(f64::from(self.u32(at)), f64::from(self.u32(at + 4))),
+            SRATIONAL if len >= 8 => ratio(f64::from(self.u32(at) as i32), f64::from(self.u32(at + 4) as i32)),
+            _ => None,
+        }
+    }
+
+    /// Sets one SHORT, the directory made if needed.
+    pub(crate) fn set_short(&mut self, d: Dir, tag: u16, v: u16) -> Result<(), String> {
+        let value = self.u16_bytes(v);
+        self.set(d, tag, SHORT, 1, &value)
+    }
+
+    /// Sets one LONG, the directory made if needed.
+    pub(crate) fn set_long(&mut self, d: Dir, tag: u16, v: u32) -> Result<(), String> {
+        let value = self.u32_bytes(v);
+        self.set(d, tag, LONG, 1, &value)
+    }
+
+    /// Sets one signed rational, the directory made if needed.
+    pub(crate) fn set_srational(&mut self, d: Dir, tag: u16, (n, den): (i32, i32)) -> Result<(), String> {
+        let value = [self.u32_bytes(n as u32), self.u32_bytes(den as u32)].concat();
+        self.set(d, tag, SRATIONAL, 1, &value)
     }
 
     /// Bytes, as GPS's version; none if the block hasn't them.

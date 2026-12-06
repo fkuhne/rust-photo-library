@@ -352,3 +352,19 @@ A file focused by hand read as such, from its maker's focus mode ([record 0036](
 - **What Nikon's costs:** the metadata reader's walk of the file to find its maker notes, under 10 ms for the D850, the Z 8 and the P1000, the reading example's whole run included, the files in the disk's cache.
 - **The tests:** Panasonic's focus mode beside its point, in both byte orders; Nikon's text, held in its entry or past it, in both byte orders, padded with spaces, another kind of maker notes and a cut-off one; the samples' Nikons and RW2s. 178 tests pass, 183 with `places`.
 - **Not checked:** a Fujifilm, Olympus, OM System, Pentax or Ricoh file focused by hand, and Canon's 6; no sample has one.
+
+## The camera's details written, 2026-12-06
+
+The camera's maker, model, lens, aperture, shutter speed, ISO and focal length written ([record 0037](../spec/decisions/0037-the-camera-s-details-written-in-every-place-each-lies-a-raw-file-s-in-its-sidecar.md)), for PhotoMatch's plan step 6.8b. Measured on the planning Mac, a MacBook Air (Mac15,12), Apple M3, 8 GB, macOS 14.3, with ExifTool 13.55 from Homebrew.
+
+- **The tests:** 188 pass with `places`, `cargo test --release --lib --features places`, in 69 s; 5 new: what's typed read, or refused past any camera's; each copy following the value, the APEX values and the 35 mm focal length; every sample JPEG taking each of the seven details, only its copies changed, ExifTool reading them as written, undone byte for byte; a detail removed from every copy; a sidecar taking them and giving them back. The DNG and HEIC tests now take a lens, an aperture, an ISO and a focal length with their other edits, and pass: every other byte of the image the same, undone byte for byte; 305 s and 302 s in a debug build.
+- **On copies, with the example,** of the 10 ARWs of `sony-arw/`, the 3 DNGs of `other-makers/` and the 7 JPEGs and 2 HEICs of `image-files/`, 582 MB:
+
+  ```sh
+  cargo run --release --example set_camera -- <copies> make Zenit
+  ```
+
+  then `model Zenit-E`, `lens Helios 44-2 58mm f/2`, `aperture f/2`, `shutter 1/125`, `iso 400` and `focal 58 mm`: 22 of 22 written each time, 21 for the ISO, one JPEG at 400 already; 2.0 to 2.6 s for the 22. The 12 files 3,151 bytes larger after the seven, the journal 4.4 MB for their 83 writes.
+- **What ExifTool reads after:** each value as written, in EXIF, in XMP where the file had it, and in each sidecar, the lens as both `exifEX:LensModel` and `aux:Lens`; `ApertureValue` 2 and `ShutterSpeedValue` 0.008 where the file had them; the 35 mm focal length scaled with the crop, 28 to 58 in the Leica Q2, 26 to 296 in the iPhone 13's; the Ricoh GR IIIx's `StandardOutputSensitivity` 400 with its ISO.
+- **Untouched:** each file's image data, by `ImageDataHash` as SHA-256, the same as its original's in 12 of 12; the ARWs byte for byte.
+- **ExifTool's `-validate`,** new warnings against the originals: the iPhone 13's JPEG and HEIC, "Bad format (16) for MakerNotes entry 15" and 22, its Apple maker notes read by another table once its maker is Zenit, record 0037's consequence; the Canon 400D's and the Nikon D300's JPEGs, "LensModel requires ExifVersion 0230 or higher", their EXIF being 2.21 and 2.2. ExifTool itself, `exiftool -LensModel=…` on a copy of the 400D's, writes it the same way and gives the same warning; its version is left as the camera wrote it.

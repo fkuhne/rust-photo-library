@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use xmp_toolkit::{FromStrOptions, XmpDateTime, XmpErrorType, XmpMeta, xmp_gps, xmp_ns};
 
 use crate::xmp_text::{Packet, Raw, Value};
+use crate::camera::{put, xmp_number, Camera, Reading};
 use crate::texts::Text;
 
 use crate::files::write_durably;
@@ -198,6 +199,24 @@ pub struct Described {
     /// The authors, joined by commas.
     pub author: Option<String>,
     pub copyright: Option<String>,
+    /// The camera's details set in the sidecar (record 0037): from `tiff:Make` and `tiff:Model`;
+    /// the lens from `exifEX:LensModel`, else `aux:Lens`; the f-number, the exposure time in
+    /// seconds, the ISO from `exif:ISOSpeedRatings`, else `exifEX:PhotographicSensitivity`, and the
+    /// focal length in millimetres.
+    #[serde(default)]
+    pub make: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub lens: Option<String>,
+    #[serde(default)]
+    pub aperture: Option<f64>,
+    #[serde(default)]
+    pub shutter: Option<f64>,
+    #[serde(default)]
+    pub iso: Option<u32>,
+    #[serde(default)]
+    pub focal_length: Option<f64>,
 }
 
 /// What the sidecar of `photo` says of it; `None` when it gets none, or none is there, or it can't
@@ -214,6 +233,9 @@ pub fn described(photo: &Path) -> Option<Described> {
     let (taken, fraction, zone) = date.as_deref().map(split_date).unwrap_or_default();
     let alt = |name: &str| meta.localized_text(xmp_ns::DC, name, None, "x-default").map(|(v, _)| v.value).filter(|s| !s.trim().is_empty());
     let authors: Vec<String> = meta.property_array(xmp_ns::DC, "creator").map(|v| v.value).filter(|s| !s.trim().is_empty()).collect();
+    let simple = |ns: &str, name: &str| meta.property(ns, name).map(|v| v.value.trim().to_string()).filter(|s| !s.is_empty());
+    let number = |ns: &str, name: &str| simple(ns, name).as_deref().and_then(xmp_number).filter(|v| *v > 0.0);
+    let first = |ns: &str, name: &str| meta.property_array(ns, name).next().map(|v| v.value.trim().to_string()).filter(|s| !s.is_empty());
     Some(Described {
         taken,
         fraction,
@@ -222,6 +244,13 @@ pub fn described(photo: &Path) -> Option<Described> {
         caption: alt("description"),
         author: (!authors.is_empty()).then(|| authors.join(", ")),
         copyright: alt("rights"),
+        make: simple(xmp_ns::TIFF, "Make"),
+        model: simple(xmp_ns::TIFF, "Model"),
+        lens: simple(crate::camera::EXIF_EX, "LensModel").or_else(|| simple(crate::camera::AUX, "Lens")),
+        aperture: number(xmp_ns::EXIF, "FNumber"),
+        shutter: number(xmp_ns::EXIF, "ExposureTime"),
+        iso: first(xmp_ns::EXIF, "ISOSpeedRatings").or_else(|| simple(crate::camera::EXIF_EX, "PhotographicSensitivity")).and_then(|v| v.parse().ok()).filter(|v| *v > 0),
+        focal_length: number(xmp_ns::EXIF, "FocalLength"),
     })
 }
 
@@ -374,6 +403,79 @@ pub fn with_text(fields: &TextFields, value: Option<&str>) -> TextFields {
         _ => None,
     };
     TextFields { text: fields.text, dc, tiff }
+}
+
+/// One of the camera's details in a sidecar, as written (record 0037): each XMP property it lies
+/// in, by its prefix and name, `None` where absent. Kept whole for undo.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraFields {
+    pub camera: Camera,
+    pub properties: Vec<CameraProperty>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraProperty {
+    pub name: String,
+    pub value: Option<Value>,
+}
+
+/// The fields of `camera` in the sidecar at `path`, as written; all `None` when there's none.
+pub fn camera_fields(path: &Path, camera: Camera) -> Result<CameraFields, SidecarError> {
+    let packet = packet_of(path)?;
+    let properties = camera.xmp().iter().map(|c| CameraProperty { name: format!("{}:{}", c.prefix, c.name), value: packet.as_ref().and_then(|p| p.value(c.uri, c.name)) }).collect();
+    Ok(CameraFields { camera, properties })
+}
+
+/// Writes `fields` into the sidecar at `path`: each property set, or, where `None`, removed; one
+/// already as given left as written; all else kept; or makes one. A sidecar that can't be read is
+/// left as it is.
+pub fn write_camera_fields(path: &Path, fields: &CameraFields) -> Result<Stamp, SidecarError> {
+    let mut packet = packet_of(path)?.unwrap_or_else(Packet::new);
+    let failed = |e: String| SidecarError::Disk(format!("can't set the {} in {}: {e}", fields.camera.name(), path.display()));
+    for c in fields.camera.xmp() {
+        let name = format!("{}:{}", c.prefix, c.name);
+        let Some(value) = fields.properties.iter().find(|p| p.name == name).map(|p| &p.value) else { continue };
+        if packet.value(c.uri, c.name).as_ref() == value.as_ref() {
+            continue;
+        }
+        match value {
+            Some(v) => packet.set(c.uri, c.prefix, c.name, v).map_err(failed)?,
+            None => packet.remove(c.uri, c.name).map_err(failed)?,
+        }
+    }
+    write_durably(path, packet.text().as_bytes())?;
+    Ok(stamp(path).ok_or_else(|| format!("{} is gone after writing it", path.display()))?)
+}
+
+/// `fields` with their detail set to `value`, or removed from every copy where `None`: the main
+/// copies always, `aux:Lens` beside `exifEX:LensModel`, `exif:ISOSpeedRatings` as a list; the
+/// others, the APEX values, the other sensitivities and the 35 mm focal length, scaled, only where
+/// the sidecar has them, each in its own form.
+pub fn with_camera(fields: &CameraFields, value: Option<Reading>) -> CameraFields {
+    let camera = fields.camera;
+    let was = |name: &str| fields.properties.iter().find(|p| p.name == name).and_then(|p| p.value.clone());
+    let copies = camera.xmp();
+    let old_main = copies.first().and_then(|m| was(&format!("{}:{}", m.prefix, m.name))).and_then(|v| xmp_number(&v.text()));
+    let properties = copies
+        .iter()
+        .map(|c| {
+            let name = format!("{}:{}", c.prefix, c.name);
+            let before = was(&name);
+            let value = value.as_ref().filter(|_| c.main || before.is_some()).and_then(|v| put(camera, c.role, v, old_main, before.as_ref().and_then(|b| xmp_number(&b.text()))));
+            let value = value.map(|p| match &before {
+                Some(Value::Seq(_)) => Value::Seq(vec![p.xmp()]),
+                Some(Value::Bag(_)) => Value::Bag(vec![p.xmp()]),
+                Some(Value::Alt(_)) => Value::Alt(p.xmp()),
+                Some(Value::Text(_)) => Value::Text(p.xmp()),
+                None if c.prefix == "exif" && c.name == "ISOSpeedRatings" => Value::Seq(vec![p.xmp()]),
+                None => Value::Text(p.xmp()),
+            });
+            CameraProperty { name, value }
+        })
+        .collect();
+    CameraFields { camera, properties }
 }
 
 /// A sidecar's location as written (record 0032, PhotoMatch's record 0099): every copy of each

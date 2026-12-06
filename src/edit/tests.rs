@@ -5,6 +5,7 @@
 //! and say so.
 
 use super::*;
+use crate::camera::Camera;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -593,12 +594,16 @@ fn every_sample_dng_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() {
         let name = sample.file_name().unwrap().to_string_lossy().to_string();
         let mut states = vec![original.clone()];
         let mut tickets = Vec::new();
-        let edits: [(&str, &dyn Fn() -> Result<Option<Written>, Problem>); 5] = [
+        let edits: [(&str, &dyn Fn() -> Result<Option<Written>, Problem>); 9] = [
             ("shift", &|| shift_time(&photo, 90, Some("+05:30"), &journal).map(Some)),
             ("place", &|| set_position(&photo, lisbon, &journal).map(Some)),
             ("title", &|| set_text(&photo, Text::Title, Some("Elétrico 28"), &journal)),
             ("author", &|| set_text(&photo, Text::Author, Some("Ana Gonçalves"), &journal)),
             ("remove", &|| remove_location(&photo, &journal)),
+            ("lens", &|| set_camera(&photo, Camera::Lens, Camera::Lens.read("Helios 44-2 58mm f/2"), &journal)),
+            ("aperture", &|| set_camera(&photo, Camera::Aperture, Camera::Aperture.read("f/2"), &journal)),
+            ("iso", &|| set_camera(&photo, Camera::Iso, Camera::Iso.read("3200"), &journal)),
+            ("focal", &|| set_camera(&photo, Camera::FocalLength, Camera::FocalLength.read("58 mm"), &journal)),
         ];
         for (edit, run) in edits {
             let before = exiftool(&photo);
@@ -613,7 +618,8 @@ fn every_sample_dng_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() {
                     "place" => may_change_place(tag),
                     "title" => may_change_text(Text::Title, tag, &before),
                     "author" => may_change_text(Text::Author, tag, &before),
-                    _ => may_change_location(tag),
+                    "remove" => may_change_location(tag),
+                    other => may_change_camera(edit_camera(other), tag, &before),
                 };
                 for key in before.keys().chain(after.keys()) {
                     if !may(key) {
@@ -639,7 +645,12 @@ fn every_sample_dng_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() {
                         assert_eq!(after.get("XMP-dc:Creator").map(tool_text).as_deref(), Some("Ana Gonçalves"), "{name}");
                         assert_eq!(after.get("IFD0:Artist").map(tool_text).as_deref(), Some("Ana Gonçalves"), "{name}");
                     }
-                    _ => assert!(location_tags(&after).is_empty(), "{name}: {:?}", location_tags(&after)),
+                    "remove" => assert!(location_tags(&after).is_empty(), "{name}: {:?}", location_tags(&after)),
+                    other => {
+                        let camera = edit_camera(other);
+                        let value = CAMERA_VALUES.iter().find(|(c, _)| *c == camera).unwrap().1;
+                        camera_reads(camera, value, &before, &after, &format!("{name}, {edit}"));
+                    }
                 }
             }
             if edit == "remove" {
@@ -726,12 +737,16 @@ fn every_sample_heic_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() 
         let timed = metadata::read(&photo).is_ok_and(|d| d.fields.iter().any(|f| f.name == "DateTimeOriginal"));
         let mut states = vec![original.clone()];
         let mut tickets = Vec::new();
-        let edits: [(&str, &dyn Fn() -> Result<Option<Written>, Problem>); 5] = [
+        let edits: [(&str, &dyn Fn() -> Result<Option<Written>, Problem>); 9] = [
             ("shift", &|| shift_time(&photo, 90, Some("+05:30"), &journal).map(Some)),
             ("place", &|| set_position(&photo, lisbon, &journal).map(Some)),
             ("title", &|| set_text(&photo, Text::Title, Some("Elétrico 28"), &journal)),
             ("author", &|| set_text(&photo, Text::Author, Some("Ana Gonçalves"), &journal)),
             ("remove", &|| remove_location(&photo, &journal)),
+            ("lens", &|| set_camera(&photo, Camera::Lens, Camera::Lens.read("Helios 44-2 58mm f/2"), &journal)),
+            ("aperture", &|| set_camera(&photo, Camera::Aperture, Camera::Aperture.read("f/2"), &journal)),
+            ("iso", &|| set_camera(&photo, Camera::Iso, Camera::Iso.read("3200"), &journal)),
+            ("focal", &|| set_camera(&photo, Camera::FocalLength, Camera::FocalLength.read("58 mm"), &journal)),
         ];
         for (edit, run) in edits {
             if edit == "shift" && !timed {
@@ -749,7 +764,8 @@ fn every_sample_heic_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() 
                             "place" => may_change_place(tag),
                             "title" => may_change_text(Text::Title, tag, &before),
                             "author" => may_change_text(Text::Author, tag, &before),
-                            _ => may_change_location(tag),
+                            "remove" => may_change_location(tag),
+                            other => may_change_camera(edit_camera(other), tag, &before),
                         }
                 };
                 for key in before.keys().chain(after.keys()) {
@@ -769,7 +785,12 @@ fn every_sample_heic_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() 
                         assert_eq!(after.get("XMP-dc:Creator").map(tool_text).as_deref(), Some("Ana Gonçalves"), "{name}");
                         assert_eq!(after.get("IFD0:Artist").map(tool_text).as_deref(), Some("Ana Gonçalves"), "{name}");
                     }
-                    _ => assert!(location_tags(&after).is_empty(), "{name}: {:?}", location_tags(&after)),
+                    "remove" => assert!(location_tags(&after).is_empty(), "{name}: {:?}", location_tags(&after)),
+                    other => {
+                        let camera = edit_camera(other);
+                        let value = CAMERA_VALUES.iter().find(|(c, _)| *c == camera).unwrap().1;
+                        camera_reads(camera, value, &before, &after, &format!("{name}, {edit}"));
+                    }
                 }
             }
             if edit == "remove" {
@@ -794,6 +815,246 @@ fn every_sample_heic_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() 
     }
     assert!(done >= 2, "{done} HEICs");
     std::fs::remove_dir_all(work).unwrap();
+}
+
+/// The camera's details a test sets (record 0037): a Zenit's, with its Helios lens.
+const CAMERA_VALUES: [(Camera, &str); 7] = [
+    (Camera::Make, "Zenit"),
+    (Camera::Model, "Zenit-E"),
+    (Camera::Lens, "Helios 44-2 58mm f/2"),
+    (Camera::Aperture, "f/2"),
+    (Camera::Shutter, "1/125"),
+    (Camera::Iso, "3200"),
+    (Camera::FocalLength, "58 mm"),
+];
+
+/// ExifTool's names for a detail's copies, in EXIF and XMP.
+fn camera_names(camera: Camera) -> &'static [&'static str] {
+    match camera {
+        Camera::Make => &["Make"],
+        Camera::Model => &["Model"],
+        Camera::Lens => &["LensModel", "Lens"],
+        Camera::Aperture => &["FNumber", "ApertureValue"],
+        Camera::Shutter => &["ExposureTime", "ShutterSpeedValue"],
+        Camera::Iso => &["ISO", "PhotographicSensitivity", "StandardOutputSensitivity", "RecommendedExposureIndex", "ISOSpeed"],
+        Camera::FocalLength => &["FocalLength", "FocalLengthIn35mmFormat"],
+    }
+}
+
+/// Whether ExifTool reads a tag from outside the maker notes, whose decoding follows the maker and
+/// the model: the file's own groups, EXIF's, XMP's, IPTC's and the like.
+fn outside_maker_notes(tag: &str) -> bool {
+    let group = tag.split(':').next().unwrap_or("");
+    ["File", "System", "IFD0", "IFD1", "ExifIFD", "GPS", "InteropIFD", "JFIF", "IPTC", "Photoshop", "ICC_Profile", "ICC-header", "ICC-view", "ICC-meas", "MPF0", "Adobe", "QuickTime", "Meta"].contains(&group)
+        || group.starts_with("XMP-")
+        || group.starts_with("MPImage")
+}
+
+/// What setting a detail may change, as ExifTool names it: its copies, in EXIF's and XMP's groups,
+/// the composite values worked out from them, the file's own dates and size, and what a block or a
+/// directory made brings. Changing the maker or the model may change how the maker notes decode.
+fn may_change_camera(camera: Camera, tag: &str, before: &BTreeMap<String, Json>) -> bool {
+    let (group, name) = tag.split_once(':').unwrap_or(("", tag));
+    tag.starts_with("System:")
+        || tag.starts_with("Composite:")
+        || (["IFD0", "ExifIFD"].contains(&group) || group.starts_with("XMP-")) && camera_names(camera).contains(&name)
+        || (tag == "File:ExifByteOrder" && !before.contains_key(tag))
+        || (tag == "ExifIFD:ExifVersion" && !before.keys().any(|k| k.starts_with("ExifIFD:")))
+        || (matches!(camera, Camera::Make | Camera::Model) && !outside_maker_notes(tag))
+}
+
+/// ExifTool's number for a tag, as `-n` gives it.
+fn tool_number(tool: &BTreeMap<String, Json>, key: &str) -> Option<f64> {
+    tool.get(key).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+}
+
+/// That ExifTool reads `value` for `camera` in each copy the file holds.
+fn camera_reads(camera: Camera, value: &str, before: &BTreeMap<String, Json>, after: &BTreeMap<String, Json>, at: &str) {
+    let text = |key: &str| after.get(key).map(tool_text);
+    let near = |key: &str, want: f64, tolerance: f64| {
+        let read = tool_number(after, key).unwrap_or_else(|| panic!("{at}: {key} missing"));
+        assert!((read - want).abs() <= tolerance, "{at}: {key} reads {read}, not {want}");
+    };
+    match camera {
+        Camera::Make | Camera::Model => {
+            let key = if camera == Camera::Make { "IFD0:Make" } else { "IFD0:Model" };
+            assert_eq!(text(key).as_deref(), Some(value), "{at}: {key}");
+            let xmp = if camera == Camera::Make { "XMP-tiff:Make" } else { "XMP-tiff:Model" };
+            if before.contains_key(xmp) {
+                assert_eq!(text(xmp).as_deref(), Some(value), "{at}: {xmp}");
+            }
+        }
+        Camera::Lens => {
+            assert_eq!(text("ExifIFD:LensModel").as_deref(), Some(value), "{at}");
+            for key in ["XMP-aux:Lens", "XMP-exifEX:LensModel"] {
+                if before.contains_key(key) {
+                    assert_eq!(text(key).as_deref(), Some(value), "{at}: {key}");
+                }
+            }
+        }
+        Camera::Aperture => {
+            near("ExifIFD:FNumber", 2.0, 1e-9);
+            for key in ["ExifIFD:ApertureValue", "XMP-exif:FNumber", "XMP-exif:ApertureValue", "IFD0:FNumber"] {
+                if before.contains_key(key) {
+                    near(key, 2.0, 0.01);
+                }
+            }
+        }
+        Camera::Shutter => {
+            near("ExifIFD:ExposureTime", 1.0 / 125.0, 1e-9);
+            for key in ["ExifIFD:ShutterSpeedValue", "XMP-exif:ExposureTime", "XMP-exif:ShutterSpeedValue", "IFD0:ExposureTime"] {
+                if before.contains_key(key) {
+                    near(key, 1.0 / 125.0, 1e-4);
+                }
+            }
+        }
+        Camera::Iso => {
+            near("ExifIFD:ISO", 3200.0, 0.0);
+            for key in ["XMP-exif:ISO", "ExifIFD:RecommendedExposureIndex", "ExifIFD:StandardOutputSensitivity", "ExifIFD:ISOSpeed", "IFD0:ISO"] {
+                if before.contains_key(key) {
+                    near(key, 3200.0, 0.0);
+                }
+            }
+        }
+        Camera::FocalLength => {
+            near("ExifIFD:FocalLength", 58.0, 1e-9);
+            if let (Some(old), Some(old_35)) = (tool_number(before, "ExifIFD:FocalLength"), tool_number(before, "ExifIFD:FocalLengthIn35mmFormat")) {
+                if old > 0.0 && old_35 > 0.0 {
+                    near("ExifIFD:FocalLengthIn35mmFormat", (old_35 * 58.0 / old).round(), 0.0);
+                }
+            }
+            if before.contains_key("XMP-exif:FocalLength") {
+                near("XMP-exif:FocalLength", 58.0, 1e-9);
+            }
+        }
+    }
+}
+
+#[test]
+fn every_sample_jpeg_takes_each_camera_detail_changes_only_its_copies_and_undoes_byte_for_byte() {
+    let Some(dir) = samples() else {
+        eprintln!("no samples: the writer's sample checks skipped");
+        return;
+    };
+    let work = scratch("camera");
+    let journal = Journal::open(work.join("journal")).unwrap();
+    let mut written_count = 0;
+    for sample in jpegs(&dir) {
+        for (camera, value) in CAMERA_VALUES {
+            let photo = work.join(sample.file_name().unwrap());
+            std::fs::copy(&sample, &photo).unwrap();
+            let original = std::fs::read(&photo).unwrap();
+            let tool_before = exiftool(&photo);
+            let reading = camera.read(value).unwrap();
+            let at = format!("{} {camera:?}", sample.display());
+            let Some(written) = set_camera(&photo, camera, Some(reading), &journal).unwrap_or_else(|e| panic!("{at}: {e}")) else {
+                // The photo holds the value already, as a camera may have recorded 1/125.
+                assert_eq!(std::fs::read(&photo).unwrap(), original, "{at}: nothing written");
+                eprintln!("{at}: holds it already");
+                continue;
+            };
+            written_count += 1;
+            let after = std::fs::read(&photo).unwrap();
+            assert_eq!(jpeg::parse(&original).unwrap().tail, jpeg::parse(&after).unwrap().tail, "{at}: the image data");
+            if let (Some(before), Some(now)) = (tool_before, exiftool(&photo)) {
+                for key in before.keys().chain(now.keys()) {
+                    if key.ends_with(":MPImageStart") {
+                        let (was, is) = (before[key].as_u64().unwrap(), now[key].as_u64().unwrap());
+                        if was != 0 {
+                            assert_eq!(is as i64 - was as i64, after.len() as i64 - original.len() as i64, "{at}: {key}");
+                        }
+                        continue;
+                    }
+                    if !may_change_camera(camera, key, &before) {
+                        assert_eq!(before.get(key), now.get(key), "{at}: ExifTool reads {key} changed");
+                    }
+                }
+                camera_reads(camera, value, &before, &now, &at);
+                // Another maker's maker notes, read by this maker's table, may warn.
+                let maker_notes = matches!(camera, Camera::Make | Camera::Model) && now.get("ExifTool:Warning").map(tool_text).is_some_and(|w| w.contains("MakerNotes"));
+                assert!(!now.contains_key("ExifTool:Warning") || before.contains_key("ExifTool:Warning") || maker_notes, "{at}: ExifTool warns {:?}", now.get("ExifTool:Warning"));
+            }
+            assert!(set_camera(&photo, camera, Some(reading), &journal).unwrap().is_none(), "{at}: nothing more to write");
+            undo(&photo, &written.ticket, &journal).unwrap();
+            assert_eq!(std::fs::read(&photo).unwrap(), original, "{at}: undone byte for byte");
+            redo(&photo, &written.ticket, &journal).unwrap();
+            assert_eq!(std::fs::read(&photo).unwrap(), after, "{at}: redone");
+        }
+    }
+    assert!(written_count >= 62, "{written_count} written");
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+/// A detail removed goes from every copy; nothing is written where there's none.
+#[test]
+fn a_camera_detail_removed_goes_from_every_copy() {
+    let Some(dir) = samples() else { return };
+    let Some(sample) = jpegs(&dir).into_iter().find(|p| p.ends_with("Sony-ILCE-7M3.jpg")) else { return };
+    let work = scratch("camera-removed");
+    let journal = Journal::open(work.join("journal")).unwrap();
+    let photo = work.join("photo.jpg");
+    std::fs::copy(&sample, &photo).unwrap();
+    for camera in [Camera::Lens, Camera::Aperture, Camera::Iso] {
+        let written = set_camera(&photo, camera, None, &journal).unwrap().unwrap_or_else(|| panic!("{camera:?}: copies removed"));
+        assert!(written.changes.iter().all(|c| c.after.is_none()), "{camera:?}: {:?}", written.changes);
+        if let Some(now) = exiftool(&photo) {
+            for key in now.keys() {
+                let Some((group, name)) = key.split_once(':') else { continue };
+                assert!(!((["IFD0", "ExifIFD"].contains(&group) || group.starts_with("XMP-")) && camera_names(camera).contains(&name)), "{camera:?}: {key} left");
+            }
+        }
+        assert!(set_camera(&photo, camera, None, &journal).unwrap().is_none(), "{camera:?}: nothing left to remove");
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+/// A RAW file's sidecar takes the main copies, `aux:Lens` beside `exifEX:LensModel`, and the ISO as
+/// a list; the others only where it has them; `described` reads them back; and the fields put
+/// back give the sidecar as it was.
+#[test]
+fn a_sidecar_takes_the_camera_s_details_and_gives_them_back() {
+    let work = scratch("camera-sidecar");
+    let path = work.join("photo.xmp");
+    std::fs::write(&path, "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:exif=\"http://ns.adobe.com/exif/1.0/\" exif:FocalLength=\"240/10\" exif:FocalLengthIn35mmFilm=\"36\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmp:Rating=\"3\"/></rdf:RDF></x:xmpmeta>").unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let photo = work.join("photo.ARW");
+    std::fs::write(&photo, b"").unwrap();
+    let mut backs = Vec::new();
+    for (camera, value) in CAMERA_VALUES {
+        let before = crate::sidecar::camera_fields(&path, camera).unwrap();
+        let after = crate::sidecar::with_camera(&before, camera.read(value));
+        crate::sidecar::write_camera_fields(&path, &after).unwrap();
+        backs.push(before);
+    }
+    let text = std::fs::read_to_string(&path).unwrap();
+    for wanted in ["Zenit", "Zenit-E", "Helios 44-2 58mm f/2", "20/10", "1/125", "3200", "580/10", "87", "xmp:Rating=\"3\""] {
+        assert!(text.contains(wanted), "{wanted} in {text}");
+    }
+    assert!(!text.contains("ApertureValue") && !text.contains("PhotographicSensitivity"), "only the main copies made: {text}");
+    let d = crate::sidecar::described(&photo).unwrap();
+    assert_eq!((d.make.as_deref(), d.model.as_deref(), d.lens.as_deref()), (Some("Zenit"), Some("Zenit-E"), Some("Helios 44-2 58mm f/2")));
+    assert_eq!((d.aperture, d.shutter, d.iso, d.focal_length), (Some(2.0), Some(1.0 / 125.0), Some(3200), Some(58.0)));
+    for back in backs.iter().rev() {
+        crate::sidecar::write_camera_fields(&path, back).unwrap();
+    }
+    let packet = |b: &[u8]| crate::xmp_text::Packet::parse(String::from_utf8(b.to_vec()).unwrap()).unwrap();
+    let (was, now) = (packet(&original), packet(&std::fs::read(&path).unwrap()));
+    for camera in Camera::ALL {
+        for c in camera.xmp() {
+            assert_eq!(was.value(c.uri, c.name), now.value(c.uri, c.name), "{camera:?} {}: put back", c.name);
+        }
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+/// The detail a DNG's or a HEIC's edit sets, by its name in the tests.
+fn edit_camera(edit: &str) -> Camera {
+    match edit {
+        "lens" => Camera::Lens,
+        "aperture" => Camera::Aperture,
+        "iso" => Camera::Iso,
+        _ => Camera::FocalLength,
+    }
 }
 
 /// An entry written before the library's record 0033, a head and no stretches shared, still undoes

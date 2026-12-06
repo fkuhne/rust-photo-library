@@ -1,10 +1,11 @@
 //! A photo's details written into its file, at the photographer's word (PhotoExif's record 0012,
 //! the library's records 0029 to 0033, PhotoMatch's records 0086 and 0096 to 0100): a JPEG's or a
 //! DNG's; a time shifted, a position set, a title, caption, author or copyright written, a location
-//! removed.
+//! removed, a camera's detail set (record 0037).
 //! Only the details asked change; the image data and every other detail stay byte for byte. A new file is written
 //! beside the photo, checked, then put in its place; the journal keeps what undo needs.
 
+mod camera;
 mod details;
 mod exif;
 mod heif;
@@ -15,6 +16,7 @@ mod md5;
 mod replace;
 mod time;
 
+pub use camera::set_camera;
 pub use journal::Journal;
 
 use std::collections::BTreeMap;

@@ -14,6 +14,9 @@ pub use rsraw_sys;
 // Canon's and Nikon's AF blocks, for `focus::point` (the library's step 2.17, record 0022).
 mod af;
 mod af_numbers;
+/// The camera's details a photographer sets, its maker, model, lens and settings, read from what's
+/// typed, and every place each lies (record 0037).
+pub mod camera;
 /// Where a photo's highlights clip and its shadows sink, from a RAW file's sensor data (record 0014).
 pub mod clipping;
 /// How the shutter was released, one frame or continuously, and the time's milliseconds, for an
