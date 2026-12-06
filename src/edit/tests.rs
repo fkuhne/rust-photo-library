@@ -667,6 +667,135 @@ fn every_sample_dng_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() {
     std::fs::remove_dir_all(work).unwrap();
 }
 
+/// The sample HEICs, and copies of them where ExifTool and macOS's `sips` are installed: each with
+/// its XMP item emptied, its Exif item, and both, as ExifTool leaves them; and one with neither
+/// item at all, as `sips` makes from a JPEG with no details.
+fn heics(dir: &Path, work: &Path) -> Vec<PathBuf> {
+    let mut originals: Vec<PathBuf> = std::fs::read_dir(dir.join("image-files")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| has_extension(p, &["heic"])).collect();
+    originals.sort();
+    let ok = |c: &mut Command| c.output().is_ok_and(|o| o.status.success());
+    let mut list = Vec::new();
+    for p in &originals {
+        let stem = p.file_stem().unwrap().to_string_lossy().to_string();
+        let copy = work.join(p.file_name().unwrap());
+        std::fs::copy(p, &copy).unwrap();
+        list.push(copy);
+        for (suffix, arg) in [("noxmp", "-xmp:all="), ("noexif", "-exif:all="), ("none", "-all=")] {
+            let out = work.join(format!("{stem}-{suffix}.heic"));
+            if ok(Command::new("exiftool").args(["-q", "-q", arg, "-o"]).arg(&out).arg(p)) {
+                list.push(out);
+            }
+        }
+    }
+    if let Some(jpeg) = jpegs(dir).first() {
+        let (bare, heic) = (work.join("bare.jpg"), work.join("bare.heic"));
+        if ok(Command::new("exiftool").args(["-q", "-q", "-all=", "-o"]).arg(&bare).arg(jpeg)) && ok(Command::new("sips").args(["-s", "format", "heic"]).arg(&bare).arg("--out").arg(&heic)) {
+            list.push(heic);
+        }
+    }
+    list
+}
+
+/// What a HEIC's edit may change besides the details asked, as ExifTool names it: where its image
+/// data starts and how long it runs, as "meta" grows and data is added at the end, and an Exif
+/// item's byte order, where one is made.
+fn may_change_heif(tag: &str) -> bool {
+    ["QuickTime:MediaDataSize", "QuickTime:MediaDataOffset", "File:ExifByteOrder"].contains(&tag)
+}
+
+/// Every sample HEIC, and the copies `heics` makes, takes each edit, its image items byte for byte
+/// the same, ExifTool reading only what was asked as changed and no warning new, the old position
+/// nowhere in its bytes once removed, macOS's decoder opening it (the writer's own check); then
+/// undoes and redoes byte for byte.
+#[test]
+fn every_sample_heic_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() {
+    let Some(dir) = samples() else {
+        eprintln!("no samples: the writer's sample checks skipped");
+        return;
+    };
+    let work = scratch("heic");
+    let journal = Journal::open(work.join("journal")).unwrap();
+    let lisbon = Position::new(38.7223, -9.1393).unwrap();
+    let mut done = 0;
+    for photo in heics(&dir, &work) {
+        let original = std::fs::read(&photo).unwrap();
+        let image = |b: &[u8]| heif::Heif::parse(b).unwrap().image_items(b);
+        let kept = image(&original);
+        assert!(kept.iter().map(|(_, d)| d.len()).sum::<usize>() > original.len() / 2, "{}: the image data found", photo.display());
+        let name = photo.file_name().unwrap().to_string_lossy().to_string();
+        let timed = metadata::read(&photo).is_ok_and(|d| d.fields.iter().any(|f| f.name == "DateTimeOriginal"));
+        let mut states = vec![original.clone()];
+        let mut tickets = Vec::new();
+        let edits: [(&str, &dyn Fn() -> Result<Option<Written>, Problem>); 5] = [
+            ("shift", &|| shift_time(&photo, 90, Some("+05:30"), &journal).map(Some)),
+            ("place", &|| set_position(&photo, lisbon, &journal).map(Some)),
+            ("title", &|| set_text(&photo, Text::Title, Some("Elétrico 28"), &journal)),
+            ("author", &|| set_text(&photo, Text::Author, Some("Ana Gonçalves"), &journal)),
+            ("remove", &|| remove_location(&photo, &journal)),
+        ];
+        for (edit, run) in edits {
+            if edit == "shift" && !timed {
+                continue;
+            }
+            let before = exiftool(&photo);
+            let written = run().unwrap_or_else(|e| panic!("{name}, {edit}: {e:?}")).unwrap_or_else(|| panic!("{name}, {edit}: nothing written"));
+            let now = std::fs::read(&photo).unwrap();
+            assert!(image(&now) == kept, "{name}, {edit}: the image items changed");
+            if let (Some(before), Some(after)) = (before, exiftool(&photo)) {
+                let may = |tag: &str| {
+                    may_change_heif(tag)
+                        || match edit {
+                            "shift" => may_change(tag),
+                            "place" => may_change_place(tag),
+                            "title" => may_change_text(Text::Title, tag, &before),
+                            "author" => may_change_text(Text::Author, tag, &before),
+                            _ => may_change_location(tag),
+                        }
+                };
+                for key in before.keys().chain(after.keys()) {
+                    if !may(key) {
+                        assert_eq!(before.get(key), after.get(key), "{name}, {edit}: ExifTool reads {key} changed");
+                    }
+                }
+                assert!(!after.contains_key("ExifTool:Warning") || before.get("ExifTool:Warning") == after.get("ExifTool:Warning"), "{name}, {edit}: ExifTool warns {:?}", after.get("ExifTool:Warning"));
+                match edit {
+                    "shift" => assert_eq!(after.get("ExifIFD:OffsetTimeOriginal").and_then(|v| v.as_str()), Some("+05:30"), "{name}"),
+                    "place" => {
+                        let (lat, lon) = (signed(&after, "GPS:GPSLatitude", "GPS:GPSLatitudeRef").unwrap(), signed(&after, "GPS:GPSLongitude", "GPS:GPSLongitudeRef").unwrap());
+                        assert!((lat - 38.7223).abs() < 1e-6 && (lon + 9.1393).abs() < 1e-6, "{name}: {lat}, {lon}");
+                    }
+                    "title" => assert_eq!(after.get("XMP-dc:Title").map(tool_text).as_deref(), Some("Elétrico 28"), "{name}"),
+                    "author" => {
+                        assert_eq!(after.get("XMP-dc:Creator").map(tool_text).as_deref(), Some("Ana Gonçalves"), "{name}");
+                        assert_eq!(after.get("IFD0:Artist").map(tool_text).as_deref(), Some("Ana Gonçalves"), "{name}");
+                    }
+                    _ => assert!(location_tags(&after).is_empty(), "{name}: {:?}", location_tags(&after)),
+                }
+            }
+            if edit == "remove" {
+                for little in [true, false] {
+                    let latitude: Vec<u8> = gps::exif_rationals(38.7223, 'N', 'S').0.iter().flat_map(|&(n, d)| if little { [n.to_le_bytes(), d.to_le_bytes()].concat() } else { [n.to_be_bytes(), d.to_be_bytes()].concat() }).collect();
+                    assert!(!now.windows(latitude.len()).any(|w| w == latitude.as_slice()), "{name}: Lisbon's latitude left in the file");
+                }
+            }
+            tickets.push(written.ticket);
+            states.push(now);
+        }
+        for (i, ticket) in tickets.iter().enumerate().rev() {
+            undo(&photo, ticket, &journal).unwrap_or_else(|e| panic!("{name}: undo {i}: {e:?}"));
+            assert!(std::fs::read(&photo).unwrap() == states[i], "{name}: undone byte for byte, edit {i}");
+        }
+        for (i, ticket) in tickets.iter().enumerate() {
+            redo(&photo, ticket, &journal).unwrap_or_else(|e| panic!("{name}: redo {i}: {e:?}"));
+            assert!(std::fs::read(&photo).unwrap() == states[i + 1], "{name}: redone byte for byte, edit {i}");
+        }
+        done += 1;
+        std::fs::remove_file(&photo).unwrap();
+    }
+    assert!(done >= 2, "{done} HEICs");
+    std::fs::remove_dir_all(work).unwrap();
+}
+
 /// An entry written before the library's record 0033, a head and no stretches shared, still undoes
 /// and redoes: everything after the head is what the two share.
 #[test]

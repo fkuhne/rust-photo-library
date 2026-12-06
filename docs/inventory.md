@@ -253,3 +253,34 @@ A DNG's details written into the file where they lie, what grows added after its
 - **ExifTool's `-validate`,** before and after, on the 12: no warning new. Four went, the Pixel 3a's GPS directory, its position 0/0 with undefined references, removed. The warnings left are the cameras' own: odd offsets in the iPhone XS's Exif directory, the DJI's maker notes' offsets, the Leica M10-R's DateTimeOriginal in IFD0, the Leica Q2's XMP of type UNDEFINED, and large arrays not decoded.
 - **macOS's reader,** ImageIO, Preview's, through `sips` and a Swift script: every edited DNG opens, its pixels the same as the original's, `sips -s format bmp -Z 400` byte for byte; its author, copyright, time and XMP title read as written, no position once removed.
 - **The tests:** 167 pass, 172 with `places`; 3 new: each side of a journal entry comes back from the other and its bytes apart; every sample DNG takes each edit, keeps its strips, tiles, maker notes and DNGPrivateData byte for byte, reads in ExifTool with no warning new and Lisbon's latitude gone from its bytes once removed, then undoes and redoes byte for byte; a journal entry written before, with only its head, still undoes.
+
+## HEICs written, 2026-12-06
+
+A HEIC's Exif and XMP items written where they lie, or at the file's end, and made where missing ([record 0034](../spec/decisions/0034-a-heic-s-exif-and-xmp-items-written-where-they-lie-or-at-its-end-made-where-missing.md)), for PhotoMatch's plan step 6.11. Measured on the planning Mac, a MacBook Air (Mac15,12), Apple M3, 8 GB, macOS 14.3, with ExifTool 13.55 from Homebrew.
+
+- **The files,** 12.5 MB: the two sample HEICs of `image-files/`, made by `sips` from an iPhone 13's JPEG and a Sony α7 III's; for each, three copies by ExifTool, its XMP removed (`-xmp:all=`), its EXIF (`-exif:all=`), and both (`-all=`), which leave the items with an empty extent; and `bare.heic`, made by `sips -s format heic` from the iPhone's JPEG once `exiftool -all=` had emptied it, with no Exif or XMP item at all. No HEIC from a phone or a camera yet.
+- **The runs,** on copies, one after the other, each timed for the nine:
+
+  ```sh
+  cargo run --release --example shift_jpeg -- <copies> 90 +05:30
+  cargo run --release --example set_text -- <copies> title "Elétrico 28"
+  cargo run --release --features places --example set_place -- <copies> Lisbon
+  cargo run --release --example set_text -- <copies> author "Ana Gonçalves"
+  cargo run --release --example remove_location -- <copies>
+  ```
+
+  | Edit | Written | Time for all | Peak memory |
+  |---|---|---|---|
+  | Shift Time | 6 of 9, three with no time | 1,745 ms | 335 MB |
+  | Title | 9 of 9 | 2,394 ms | 351 MB |
+  | Set Place, Lisbon | 9 of 9 | 2,432 ms | 376 MB |
+  | Author | 9 of 9 | 2,479 ms | 335 MB |
+  | Remove Location | 9 of 9 | 2,403 ms | 422 MB |
+
+  About 250 ms a photo, most of it the check's decode of the photo at 4,096 pixels and its JPEG, as the app reads a HEIC; the peak memory is the maximum resident set size, the footprint's peak 223 to 240 MB.
+- **Where the data went:** the XMP packet in place, its padding holding the title and author; the Exif item at the end of the file's last "mdat", which grew, when the place outgrew its room; the items made in `bare.heic`, "meta" 122 bytes longer, every tile's offset moved by as much. Every file still ends with its one "mdat".
+- **Growth:** the nine 33.0 KB larger after the five edits, about 3.7 KB each. **The journal:** 500 KB for the 42 writes, about 12 KB a write.
+- **ExifTool's `-validate`,** before and after, on the nine: "OK" for each, no warning new. Besides the details asked, ExifTool reads only "QuickTime:MediaDataSize" and "MediaDataOffset" changed, and "File:ExifByteOrder" where an Exif item was made, little-endian.
+- **macOS's reader,** ImageIO, through `sips -s format bmp -Z 400` and a Swift script: every edited HEIC opens, its pixels byte for byte the original's, its time, title and position read as written.
+- **Memory held by ImageIO:** the first runs peaked at 654 to 928 MB. A loop of ten decodes of the iPhone's HEIC at 4,096 pixels showed why: about 95 MB more each, up to about 620 MB, on a thread with no autorelease pool of its own, against 243 to 288 MB with one emptied after each decode. `os_image::decode` now makes its own pool on macOS; ten reads through `Readers` on a thread of its own then stayed at 244 to 337 MB.
+- **The tests:** 168 pass, 173 with `places`; 1 new, run on the nine files `heics` makes where ExifTool and `sips` are installed: each takes Shift Time where it has a time, Set Place, a title, an author and Remove Location, its image items byte for byte the same, ExifTool reading only what was asked as changed and no warning new, Lisbon's latitude in neither byte order left once removed; then undoes and redoes byte for byte.

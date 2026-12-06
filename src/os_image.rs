@@ -56,6 +56,12 @@ mod macos {
         height: f64,
     }
 
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn objc_autoreleasePoolPush() -> *mut c_void;
+        fn objc_autoreleasePoolPop(pool: *mut c_void);
+    }
+
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         static kCFTypeDictionaryKeyCallBacks: c_void;
@@ -128,8 +134,21 @@ mod macos {
     }
 
     /// A file whose image macOS can't read or decode is taken as damaged; any other failure
-    /// is PhotoMatch's own (plan step 2.35).
+    /// is PhotoMatch's own (plan step 2.35). Within an autorelease pool of its own, emptied once
+    /// it's decoded: ImageIO keeps what it decoded until the thread's pool is emptied, which on a
+    /// thread PhotoMatch starts is when the thread ends, about 95 MB a 12-megapixel HEIC
+    /// (Apple's "Using Autorelease Pool Blocks", the shared library's record 0034).
     pub fn decode(bytes: &[u8], max_side: u32) -> Result<Decoded, Problem> {
+        // SAFETY: the pool pushed here is popped here, after everything made within is released.
+        unsafe {
+            let pool = objc_autoreleasePoolPush();
+            let decoded = decode_within(bytes, max_side);
+            objc_autoreleasePoolPop(pool);
+            decoded
+        }
+    }
+
+    fn decode_within(bytes: &[u8], max_side: u32) -> Result<Decoded, Problem> {
         let damaged = |cause: String| Problem::Damaged { cause };
         // SAFETY: each call gets live objects of the types it expects; every object created
         // is released by `Owned`; the bitmap's buffer outlives the context drawing into it.

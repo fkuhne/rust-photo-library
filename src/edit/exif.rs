@@ -51,7 +51,7 @@ impl Block {
         Self::parse_within(bytes, MAX_BLOCK)
     }
 
-    /// A whole TIFF file, a DNG among them.
+    /// A whole TIFF file, a DNG among them, or a HEIF file's Exif item: no segment's room to keep to.
     pub(crate) fn parse_file(bytes: Vec<u8>) -> Result<Block, String> {
         Self::parse_within(bytes, u32::MAX as usize)
     }

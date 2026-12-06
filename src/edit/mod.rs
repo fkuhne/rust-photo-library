@@ -7,6 +7,7 @@
 
 mod details;
 mod exif;
+mod heif;
 mod iptc;
 mod jpeg;
 mod journal;
@@ -57,10 +58,10 @@ pub struct Written {
     pub changes: Vec<Change>,
 }
 
-/// Whether PhotoMatch writes this file's details into it, by its name: a JPEG or a DNG (records
-/// 0029 and 0033). A RAW file's go into its sidecar.
+/// Whether PhotoMatch writes this file's details into it, by its name: a JPEG, a DNG or a HEIC
+/// (records 0029, 0033 and 0034). A RAW file's go into its sidecar.
 pub fn writes_into(path: &Path) -> bool {
-    has_extension(path, &["jpg", "jpeg", "dng"])
+    has_extension(path, &["jpg", "jpeg", "dng", "heic", "heif"])
 }
 
 /// Whether a file is a JPEG, by its name.
@@ -471,8 +472,7 @@ fn same_size(old: &str, new: &str) -> String {
 /// XMP properties the edit may have written.
 fn write(photo: &Path, old: &[u8], details: Details, changes: Vec<Change>, xmp: &[XmpField], journal: &Journal) -> Result<Written, Problem> {
     let fail = |cause: String| not_edited(photo, cause);
-    let kept = details.kept().map_err(fail)?;
-    let (new, windows) = details.assemble(old).map_err(fail)?;
+    let (new, windows, kept) = details.assemble(old).map_err(fail)?;
     let ticket = journal.record(photo, old, &new, &windows).map_err(fail)?;
     let checked = replace::replace(photo, &new, |temp| check(photo, temp, old, &new, &kept, &changes, xmp));
     if let Err(e) = checked {
@@ -482,11 +482,12 @@ fn write(photo: &Path, old: &[u8], details: Details, changes: Vec<Change>, xmp: 
     Ok(Written { ticket, changes })
 }
 
-/// The checks before a photo is replaced (records 0029 and 0033): the file on the disk is the one
-/// meant; its image data byte for byte the same, a JPEG's segments not edited too, a TIFF's strips,
-/// tiles, maker notes and private data where they lay; read again, every detail but those asked is
-/// the same and those asked read as written; and it opens, and makes its thumbnail.
-fn check(photo: &Path, temp: &Path, old: &[u8], new: &[u8], kept: &[(usize, usize)], changes: &[Change], xmp: &[XmpField]) -> Result<(), String> {
+/// The checks before a photo is replaced (records 0029, 0033 and 0034): the file on the disk is the
+/// one meant; its image data byte for byte the same, a JPEG's segments not edited too, a TIFF's
+/// strips, tiles, maker notes and private data where they lay, a HEIF file's other items where
+/// they now lie, `kept` as `(start in old, start in new, length)`; read again, every detail but
+/// those asked is the same and those asked read as written; and it opens, and makes its thumbnail.
+fn check(photo: &Path, temp: &Path, old: &[u8], new: &[u8], kept: &[(usize, usize, usize)], changes: &[Change], xmp: &[XmpField]) -> Result<(), String> {
     if !same_on_disk(temp, new).map_err(|e| format!("can't be read back: {e}"))? {
         return Err("wasn't written to the disk as it should be".into());
     }
@@ -506,7 +507,7 @@ fn check(photo: &Path, temp: &Path, old: &[u8], new: &[u8], kept: &[(usize, usiz
             return Err("would have a part changed that wasn't asked".into());
         }
     }
-    if kept.iter().any(|&(at, len)| on_disk.get(at..at + len) != Some(&old[at..at + len])) {
+    if kept.iter().any(|&(at, now, len)| on_disk.get(now..now + len) != Some(&old[at..at + len])) {
         return Err("would have its image changed".into());
     }
 
@@ -547,7 +548,13 @@ fn check(photo: &Path, temp: &Path, old: &[u8], new: &[u8], kept: &[(usize, usiz
             }
         }
     }
-    let opened = Readers.read(temp, Want::AtLeast(256)).map_err(|e| format!("doesn't open: {e}"))?;
+    let opened = match Readers.read(temp, Want::AtLeast(256)) {
+        Ok(opened) => opened,
+        // A HEIC that Windows can't decode without its extension couldn't be opened before either:
+        // its image items, byte for byte, and its details, read again, are what's checked.
+        Err(Problem::NeedsWindowsExtension { .. }) if matches!(Readers.read(photo, Want::AtLeast(256)), Err(Problem::NeedsWindowsExtension { .. })) => return Ok(()),
+        Err(e) => return Err(format!("doesn't open: {e}")),
+    };
     make_thumbnail(&opened).map_err(|e| format!("makes no thumbnail: {e}"))?;
     Ok(())
 }
