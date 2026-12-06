@@ -1,6 +1,8 @@
-//! An EXIF block edited where it lies (PhotoExif's record 0012, the library's records 0029 and
-//! 0032): a value that fits its old room is written there, the rest zeroed; one that doesn't goes at
-//! the block's end, on a word boundary, its entry points there, and its old room is zeroed. A
+//! An EXIF block edited where it lies (PhotoExif's record 0012, the library's records 0029, 0032
+//! and 0033): a JPEG's APP1 block, or a whole TIFF file, a DNG among them, whose image data then
+//! lies between its details and what's added at its end. A value that fits its old room is written
+//! there, the rest zeroed; one that doesn't goes at the block's end, on a word boundary, its entry
+//! points there, and its old room is zeroed. A
 //! directory that gains an entry is written whole at the end, its entries in order (TIFF 6.0,
 //! section 2), what pointed to it points there, and its old place is zeroed; one that loses an entry
 //! shrinks where it lies, the entry's value zeroed. Nothing already in the block moves: maker
@@ -30,17 +32,37 @@ const RATIONAL: u16 = 5;
 pub(crate) struct Block {
     pub bytes: Vec<u8>,
     little_endian: bool,
+    /// The most it may grow to: a JPEG segment's room, or a TIFF file's 4 GB.
+    limit: usize,
 }
 
+/// IFD0's entry pointing to the SubIFDs, a DNG's raw image among them; the image's strips and
+/// tiles, a thumbnail's JPEG, the maker notes and a DNG's private data, kept byte for byte.
+const SUB_IFDS: u16 = 0x014A;
+const STRIPS: (u16, u16) = (0x0111, 0x0117);
+const TILES: (u16, u16) = (0x0144, 0x0145);
+const THUMBNAIL: (u16, u16) = (0x0201, 0x0202);
+const MAKER_NOTE: u16 = 0x927C;
+const DNG_PRIVATE: u16 = 0xC634;
+
 impl Block {
-    /// A TIFF block, from its header.
+    /// A JPEG's EXIF block, from its header, held to a segment's room.
     pub(crate) fn parse(bytes: Vec<u8>) -> Result<Block, String> {
+        Self::parse_within(bytes, MAX_BLOCK)
+    }
+
+    /// A whole TIFF file, a DNG among them.
+    pub(crate) fn parse_file(bytes: Vec<u8>) -> Result<Block, String> {
+        Self::parse_within(bytes, u32::MAX as usize)
+    }
+
+    fn parse_within(bytes: Vec<u8>, limit: usize) -> Result<Block, String> {
         let little_endian = match bytes.get(0..2) {
             Some(b"II") => true,
             Some(b"MM") => false,
             _ => return Err("has an EXIF block with no byte order".into()),
         };
-        let block = Block { bytes, little_endian };
+        let block = Block { bytes, little_endian, limit };
         if block.bytes.len() < 8 || block.u16(2) != 42 {
             return Err("has an EXIF block PhotoMatch can't read".into());
         }
@@ -172,6 +194,27 @@ impl Block {
         self.set(d, tag, BYTE, values.len() as u32, values)
     }
 
+    /// A value as written: its type and bytes; none if the block hasn't it.
+    pub(crate) fn raw(&self, d: Dir, tag: u16) -> Option<(u16, Vec<u8>)> {
+        let entry = self.find(self.dir_at(d)?, tag)?;
+        let (at, len) = self.value_of(entry)?;
+        Some((self.u16(entry + 2), self.bytes[at..at + len].to_vec()))
+    }
+
+    /// Sets a value of one of the byte-sized types, BYTE, UNDEFINED, or LONG for IPTC in a TIFF,
+    /// `value` then a whole number of them; the directory made if needed.
+    pub(crate) fn set_raw(&mut self, d: Dir, tag: u16, kind: u16, value: &[u8]) -> Result<(), String> {
+        let size = match kind {
+            BYTE | 7 => 1,
+            LONG => 4,
+            _ => return Err("has a detail of a type PhotoMatch doesn't write".into()),
+        };
+        if value.len() % size != 0 {
+            return Err("has a detail of a length its type can't hold".into());
+        }
+        self.set(d, tag, kind, (value.len() / size) as u32, value)
+    }
+
     fn set(&mut self, d: Dir, tag: u16, kind: u16, count: u32, value: &[u8]) -> Result<(), String> {
         let dir = match self.dir_at(d) {
             Some(at) => at,
@@ -281,10 +324,55 @@ impl Block {
     }
 
     fn fits(&self) -> Result<(), String> {
-        if self.bytes.len() > MAX_BLOCK {
-            return Err(format!("would need an EXIF block of {} bytes, past the {MAX_BLOCK} a JPEG holds", self.bytes.len()));
+        if self.bytes.len() > self.limit {
+            return Err(format!("would need an EXIF block of {} bytes, past the {} it can hold", self.bytes.len(), self.limit));
         }
         Ok(())
+    }
+
+    /// Where the image data lies, and what can't be read as details: every strip and tile of every
+    /// directory, IFD0's chain and the SubIFDs within, a thumbnail's JPEG, the maker notes and a
+    /// DNG's private data; each `(start, length)`, never edited, so kept byte for byte where it lies.
+    pub(crate) fn image_and_private(&self) -> Result<Vec<(usize, usize)>, String> {
+        let mut found = Vec::new();
+        let mut queue: Vec<usize> = vec![self.ifd0()];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(dir) = queue.pop() {
+            if dir == 0 || !seen.insert(dir) {
+                continue;
+            }
+            let count = self.entries_of(dir)?;
+            let values = |tag: u16| -> Vec<usize> {
+                let Some(entry) = self.find(dir, tag) else { return Vec::new() };
+                let Some((at, len)) = self.value_of(entry) else { return Vec::new() };
+                match self.u16(entry + 2) {
+                    3 => (at..at + len).step_by(2).map(|i| self.u16(i) as usize).collect(),
+                    4 | 13 => (at..at + len).step_by(4).map(|i| self.u32(i) as usize).collect(),
+                    _ => Vec::new(),
+                }
+            };
+            for (offsets, lengths) in [STRIPS, TILES, THUMBNAIL] {
+                for (at, len) in values(offsets).into_iter().zip(values(lengths)) {
+                    found.push((at, len));
+                }
+            }
+            for tag in [MAKER_NOTE, DNG_PRIVATE] {
+                if let Some((at, len)) = self.find(dir, tag).and_then(|e| self.value_of(e)) {
+                    found.push((at, len));
+                }
+            }
+            queue.extend(values(SUB_IFDS));
+            queue.extend(values(EXIF_POINTER));
+            let next = self.u32(dir + 2 + count * 12) as usize;
+            // IFD0's chain: IFD1, a thumbnail, and on; a SubIFD's own next pointer isn't followed.
+            if next != 0 && next + 2 <= self.bytes.len() {
+                queue.push(next);
+            }
+        }
+        if let Some(&(at, len)) = found.iter().find(|&&(at, len)| at + len > self.bytes.len()) {
+            return Err(format!("has image data at {at} that reaches past its end, {len} bytes"));
+        }
+        Ok(found)
     }
 
     /// `value` at the block's end, on a word boundary; where it lies.
@@ -359,7 +447,7 @@ mod tests {
     /// A little block: IFD0 with Make and a pointer to an Exif directory holding DateTimeOriginal,
     /// then IFD1's chain pointer, as cameras write them.
     fn block(little: bool) -> Block {
-        let mut b = Block { bytes: if little { b"II\x2A\0\x08\0\0\0".to_vec() } else { b"MM\0\x2A\0\0\0\x08".to_vec() }, little_endian: little };
+        let mut b = Block { bytes: if little { b"II\x2A\0\x08\0\0\0".to_vec() } else { b"MM\0\x2A\0\0\0\x08".to_vec() }, little_endian: little, limit: MAX_BLOCK };
         // IFD0 at 8: 2 entries, next 0x1234 (kept, never followed here).
         let make = b.entry(0x010F, ASCII, 4, *b"Cam\0");
         let exif_at = 8 + 2 + 2 * 12 + 4;

@@ -1,4 +1,4 @@
-//! Moves the capture time of copies of JPEGs, as PhotoMatch's Shift Time does (record 0029), timed:
+//! Moves the capture time of copies of JPEGs and DNGs, as PhotoMatch's Shift Time does (record 0029), timed:
 //! `cargo run --release --example shift_jpeg -- <folder of copies> <minutes> [zone]`. Writes into
 //! the files given; use copies. The journal goes into `<folder>/.journal`, and its size is printed.
 use std::path::{Path, PathBuf};
@@ -17,13 +17,13 @@ fn main() {
     let zone = args.next();
     let journal_dir = folder.join(".journal");
     let journal = Journal::open(journal_dir.clone()).unwrap();
-    let mut photos: Vec<PathBuf> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.path()).filter(|p| edit::is_jpeg(p)).collect();
+    let mut photos: Vec<PathBuf> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.path()).filter(|p| edit::writes_into(p)).collect();
     photos.sort();
     let (mut done, mut bytes) = (0, 0u64);
     let started = Instant::now();
     for photo in &photos {
         let one = Instant::now();
-        match edit::shift_jpeg_time(photo, minutes, zone.as_deref(), &journal) {
+        match edit::shift_time(photo, minutes, zone.as_deref(), &journal) {
             Ok(written) => {
                 done += 1;
                 bytes += std::fs::metadata(photo).map(|m| m.len()).unwrap_or(0);

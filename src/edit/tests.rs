@@ -61,7 +61,7 @@ fn every_sample_jpeg_shifted_changes_only_its_times_and_undoes_byte_for_byte() {
         let was_read = metadata::read(&photo).unwrap();
         let had_time = was_read.fields.iter().any(|f| f.name == "DateTimeOriginal" && f.group == "ExifIFD");
         let tool_before = exiftool(&photo);
-        let result = shift_jpeg_time(&photo, 90, Some("+05:30"), &journal);
+        let result = shift_time(&photo, 90, Some("+05:30"), &journal);
         let Ok(written) = result else {
             assert!(!had_time, "{}: {:?}", sample.display(), result.err());
             assert_eq!(std::fs::read(&photo).unwrap(), original, "{}: left as it was", sample.display());
@@ -139,7 +139,7 @@ fn every_sample_jpeg_placed_changes_only_its_position_and_undoes_byte_for_byte()
         std::fs::copy(&sample, &photo).unwrap();
         let original = std::fs::read(&photo).unwrap();
         let tool_before = exiftool(&photo);
-        let written = set_jpeg_position(&photo, at, &journal).unwrap_or_else(|e| panic!("{}: {e}", sample.display()));
+        let written = set_position(&photo, at, &journal).unwrap_or_else(|e| panic!("{}: {e}", sample.display()));
         placed += 1;
         let after = std::fs::read(&photo).unwrap();
         assert_eq!(jpeg::parse(&original).unwrap().tail, jpeg::parse(&after).unwrap().tail, "{}: the image data", sample.display());
@@ -200,7 +200,7 @@ fn a_jpeg_with_no_exif_gets_one_for_its_position() {
     let original = std::fs::read(&photo).unwrap();
     assert!(jpeg::parse(&original).unwrap().exif().is_none(), "no EXIF to start with");
     let at = Position::new(51.5007, -0.1246).unwrap();
-    let written = set_jpeg_position(&photo, at, &journal).unwrap();
+    let written = set_position(&photo, at, &journal).unwrap();
     let after = jpeg::parse(&std::fs::read(&photo).unwrap()).unwrap();
     let exif = after.exif().unwrap();
     assert!(after.segments[..exif].iter().all(|s| s.marker == 0xE0), "after the JFIF segment");
@@ -266,7 +266,7 @@ fn every_sample_jpeg_takes_each_text_changes_only_its_copies_and_undoes_byte_for
             std::fs::copy(&sample, &photo).unwrap();
             let original = std::fs::read(&photo).unwrap();
             let tool_before = exiftool(&photo);
-            let written = set_jpeg_text(&photo, text, Some(value), &journal).unwrap_or_else(|e| panic!("{} {text:?}: {e}", sample.display())).expect("a change");
+            let written = set_text(&photo, text, Some(value), &journal).unwrap_or_else(|e| panic!("{} {text:?}: {e}", sample.display())).expect("a change");
             written_count += 1;
             let after = std::fs::read(&photo).unwrap();
             assert_eq!(jpeg::parse(&original).unwrap().tail, jpeg::parse(&after).unwrap().tail, "{}: the image data", sample.display());
@@ -310,7 +310,7 @@ fn every_sample_jpeg_takes_each_text_changes_only_its_copies_and_undoes_byte_for
                 }
             }
             // The library's own reader agrees, and a second write of the same value changes nothing.
-            assert!(set_jpeg_text(&photo, text, Some(value), &journal).unwrap().is_none(), "{}: nothing more to write", sample.display());
+            assert!(set_text(&photo, text, Some(value), &journal).unwrap().is_none(), "{}: nothing more to write", sample.display());
 
             undo(&photo, &written.ticket, &journal).unwrap();
             assert_eq!(std::fs::read(&photo).unwrap(), original, "{} {text:?}: undone byte for byte", sample.display());
@@ -334,7 +334,7 @@ fn a_text_removed_goes_from_every_copy() {
     std::fs::copy(&sample, &photo).unwrap();
     let original = std::fs::read(&photo).unwrap();
     for text in [Text::Author, Text::Copyright] {
-        let written = set_jpeg_text(&photo, text, Some("  "), &journal).unwrap().expect("copies removed");
+        let written = set_text(&photo, text, Some("  "), &journal).unwrap().expect("copies removed");
         assert!(written.changes.iter().all(|c| c.after.is_none()), "{:?}", written.changes);
         assert!(written.changes.len() >= 3, "{text:?}: {:?}", written.changes);
         if let Some(now) = exiftool(&photo) {
@@ -344,7 +344,7 @@ fn a_text_removed_goes_from_every_copy() {
             assert!(!now.contains_key("ExifTool:Warning"), "{:?}", now.get("ExifTool:Warning"));
         }
     }
-    assert!(set_jpeg_text(&photo, Text::Title, None, &journal).unwrap().is_none(), "no title to remove");
+    assert!(set_text(&photo, Text::Title, None, &journal).unwrap().is_none(), "no title to remove");
     assert_ne!(std::fs::read(&photo).unwrap(), original);
     std::fs::remove_dir_all(work).unwrap();
 }
@@ -370,7 +370,7 @@ fn iptc_in_another_encoding_is_left_readable() {
     // ExifTool leaves the sample's digest, which didn't match, and so warns; nothing more after.
     let warned = tool(&photo).get("ExifTool:Warning").cloned();
 
-    let written = set_jpeg_text(&photo, Text::Caption, Some("Café"), &journal).unwrap().unwrap();
+    let written = set_text(&photo, Text::Caption, Some("Café"), &journal).unwrap().unwrap();
     assert!(written.changes.iter().any(|c| c.name == "Caption-Abstract" && c.after.is_none()), "{:?}", written.changes);
     let now = tool(&photo);
     assert_eq!(now.get("IPTC:By-line").and_then(|v| v.as_str()), Some("Gonçalves"), "the author untouched");
@@ -378,10 +378,10 @@ fn iptc_in_another_encoding_is_left_readable() {
     assert_eq!(now.get("XMP-dc:Description").and_then(|v| v.as_str()), Some("Café"));
     assert_eq!(now.get("IFD0:ImageDescription").and_then(|v| v.as_str()), Some("Café"));
 
-    set_jpeg_text(&photo, Text::Caption, Some("Plain"), &journal).unwrap().unwrap();
+    set_text(&photo, Text::Caption, Some("Plain"), &journal).unwrap().unwrap();
     assert_eq!(tool(&photo).get("IPTC:Caption-Abstract").and_then(|v| v.as_str()), Some("Plain"));
 
-    set_jpeg_text(&photo, Text::Author, Some("Ana Gonçalves"), &journal).unwrap().unwrap();
+    set_text(&photo, Text::Author, Some("Ana Gonçalves"), &journal).unwrap().unwrap();
     let now = tool(&photo);
     assert_eq!(now.get("IPTC:CodedCharacterSet").and_then(|v| v.as_str()), Some("\u{1b}%G"), "UTF-8, as ExifTool's -n gives it");
     assert_eq!(now.get("IPTC:By-line").and_then(|v| v.as_str()), Some("Ana Gonçalves"));
@@ -398,7 +398,7 @@ fn a_jpeg_with_no_time_is_left_and_says_so() {
     let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x03, 0x01];
     bytes.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x02, 0x11, 0xFF, 0xD9]);
     std::fs::write(&photo, &bytes).unwrap();
-    let err = shift_jpeg_time(&photo, 60, None, &journal).unwrap_err();
+    let err = shift_time(&photo, 60, None, &journal).unwrap_err();
     assert!(err.to_string().contains("no capture time"), "{err}");
     assert_eq!(std::fs::read(&photo).unwrap(), bytes);
     assert_eq!(std::fs::read_dir(work.join("journal")).unwrap().count(), 0, "nothing kept for undo");
@@ -423,7 +423,7 @@ fn a_written_jpeg_keeps_its_finder_tags_and_creation_date() {
     assert_eq!(unsafe { libc::setxattr(path.as_ptr(), name.as_ptr(), tags.as_ptr().cast(), tags.len(), 0, 0) }, 0);
     let created = std::fs::metadata(&photo).unwrap().created().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1100));
-    shift_jpeg_time(&photo, 60, None, &journal).unwrap();
+    shift_time(&photo, 60, None, &journal).unwrap();
     let mut buffer = vec![0u8; 256];
     // SAFETY: as above, into a buffer of its length.
     let read = unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), buffer.as_mut_ptr().cast(), buffer.len(), 0, 0) };
@@ -435,11 +435,13 @@ fn a_written_jpeg_keeps_its_finder_tags_and_creation_date() {
     std::fs::remove_dir_all(work).unwrap();
 }
 
-/// What removing a location may change, as ExifTool names it: every location tag, the file's own
-/// dates and size, the composite values worked out from them, and the IPTC digest.
+/// What removing a location may change, as ExifTool names it: every location tag, DJI's position
+/// among them but not its drone's flight, the file's own dates and size, the composite values
+/// worked out from them, and the IPTC digest.
 fn may_change_location(tag: &str) -> bool {
     let name = tag.rsplit(':').next().unwrap_or(tag);
-    tag.starts_with("System:") || tag.starts_with("Composite:") || tag.starts_with("GPS:") || tag.starts_with("XMP-exif:GPS") || tag.starts_with("XMP-iptcExt:Location") || tag.starts_with("XMP-drone-dji:")
+    let dji = ["GpsLatitude", "GpsLongitude", "GpsLongtitude", "Latitude", "Longitude", "AbsoluteAltitude"];
+    tag.starts_with("System:") || tag.starts_with("Composite:") || tag.starts_with("GPS:") || tag.starts_with("XMP-exif:GPS") || tag.starts_with("XMP-iptcExt:Location") || (tag.starts_with("XMP-drone-dji:") && dji.iter().any(|d| d.eq_ignore_ascii_case(name)))
         || tag == "File:CurrentIPTCDigest" || tag == "Photoshop:IPTCDigest"
         || ["City", "Sub-location", "Province-State", "Country-PrimaryLocationCode", "Country-PrimaryLocationName", "ContentLocationCode", "ContentLocationName", "State", "Country", "Location", "CountryCode"].contains(&name)
 }
@@ -487,7 +489,7 @@ fn every_sample_jpeg_s_location_is_removed_whole_and_undone_byte_for_byte() {
         let found = |bytes: &[u8], needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
         let had_latitude = found(&original, &exif_latitude(true)) || found(&original, &exif_latitude(false));
 
-        let written = remove_jpeg_location(&photo, &journal).unwrap_or_else(|e| panic!("{}: {e}", sample.display())).unwrap_or_else(|| panic!("{}: nothing removed", sample.display()));
+        let written = remove_location(&photo, &journal).unwrap_or_else(|e| panic!("{}: {e}", sample.display())).unwrap_or_else(|| panic!("{}: nothing removed", sample.display()));
         removed += 1;
         let after = std::fs::read(&photo).unwrap();
         assert_eq!(jpeg::parse(&original).unwrap().tail, jpeg::parse(&after).unwrap().tail, "{}: the image data", sample.display());
@@ -518,7 +520,7 @@ fn every_sample_jpeg_s_location_is_removed_whole_and_undone_byte_for_byte() {
             }
         }
         assert!(!now.contains_key("ExifTool:Warning") || before.get("ExifTool:Warning") == now.get("ExifTool:Warning"), "{}: ExifTool warns {:?}", sample.display(), now.get("ExifTool:Warning"));
-        assert!(remove_jpeg_location(&photo, &journal).unwrap().is_none(), "{}: nothing left to remove", sample.display());
+        assert!(remove_location(&photo, &journal).unwrap().is_none(), "{}: nothing left to remove", sample.display());
 
         undo(&photo, &written.ticket, &journal).unwrap();
         assert_eq!(std::fs::read(&photo).unwrap(), original, "{}: undone byte for byte", sample.display());
@@ -548,10 +550,143 @@ fn a_jpeg_with_no_location_is_left_as_it_is() {
         if tool.as_ref().is_some_and(|t| !location_tags(t).iter().all(|k| k == "GPS:GPSVersionID")) {
             continue;
         }
-        assert!(remove_jpeg_location(&photo, &journal).unwrap().is_none(), "{}", sample.display());
+        assert!(remove_location(&photo, &journal).unwrap().is_none(), "{}", sample.display());
         assert_eq!(std::fs::read(&photo).unwrap(), original, "{}: untouched", sample.display());
         checked += 1;
     }
     assert!(checked >= 4, "{checked} checked");
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+fn dngs(dir: &Path) -> Vec<PathBuf> {
+    let mut list: Vec<PathBuf> = ["other-makers", "places"]
+        .iter()
+        .flat_map(|sub| std::fs::read_dir(dir.join(sub)).into_iter().flatten().flatten().map(|e| e.path()))
+        .filter(|p| has_extension(p, &["dng"]))
+        .collect();
+    list.sort();
+    list
+}
+
+/// Every sample DNG through each edit in turn, a time shifted, a position set, a title and an author
+/// written, the location removed (the library's record 0033): after each, the image data, the maker
+/// notes and the private data lie byte for byte where they were, ExifTool reads only what was asked
+/// changed and warns of nothing new, and LibRaw opens it (the writer's own check); IFD0's time moves
+/// with the Exif directory's where a TIFF-EP file keeps one; the old position's bytes are nowhere
+/// once removed; and undo, edit by edit, gives back the file byte for byte, as redo the edits.
+#[test]
+fn every_sample_dng_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() {
+    let Some(dir) = samples() else {
+        eprintln!("no samples: the writer's sample checks skipped");
+        return;
+    };
+    let work = scratch("dng");
+    let journal = Journal::open(work.join("journal")).unwrap();
+    let lisbon = Position::new(38.7223, -9.1393).unwrap();
+    let mut done = 0;
+    for sample in dngs(&dir) {
+        let photo = work.join(sample.file_name().unwrap());
+        std::fs::copy(&sample, &photo).unwrap();
+        let original = std::fs::read(&photo).unwrap();
+        let kept = exif::Block::parse_file(original.clone()).unwrap().image_and_private().unwrap();
+        assert!(kept.iter().map(|&(_, len)| len).sum::<usize>() > original.len() / 2, "{}: the image data found", sample.display());
+        let name = sample.file_name().unwrap().to_string_lossy().to_string();
+        let mut states = vec![original.clone()];
+        let mut tickets = Vec::new();
+        let edits: [(&str, &dyn Fn() -> Result<Option<Written>, Problem>); 5] = [
+            ("shift", &|| shift_time(&photo, 90, Some("+05:30"), &journal).map(Some)),
+            ("place", &|| set_position(&photo, lisbon, &journal).map(Some)),
+            ("title", &|| set_text(&photo, Text::Title, Some("Elétrico 28"), &journal)),
+            ("author", &|| set_text(&photo, Text::Author, Some("Ana Gonçalves"), &journal)),
+            ("remove", &|| remove_location(&photo, &journal)),
+        ];
+        for (edit, run) in edits {
+            let before = exiftool(&photo);
+            let written = run().unwrap_or_else(|e| panic!("{name}, {edit}: {e:?}")).unwrap_or_else(|| panic!("{name}, {edit}: nothing written"));
+            let now = std::fs::read(&photo).unwrap();
+            for &(at, len) in &kept {
+                assert!(now[at..at + len] == original[at..at + len], "{name}, {edit}: the image data at {at}, {len} bytes");
+            }
+            if let (Some(before), Some(after)) = (before, exiftool(&photo)) {
+                let may = |tag: &str| match edit {
+                    "shift" => may_change(tag),
+                    "place" => may_change_place(tag),
+                    "title" => may_change_text(Text::Title, tag, &before),
+                    "author" => may_change_text(Text::Author, tag, &before),
+                    _ => may_change_location(tag),
+                };
+                for key in before.keys().chain(after.keys()) {
+                    if !may(key) {
+                        assert_eq!(before.get(key), after.get(key), "{name}, {edit}: ExifTool reads {key} changed");
+                    }
+                }
+                assert!(!after.contains_key("ExifTool:Warning") || before.get("ExifTool:Warning") == after.get("ExifTool:Warning"), "{name}, {edit}: ExifTool warns {:?}", after.get("ExifTool:Warning"));
+                match edit {
+                    "shift" => {
+                        assert_eq!(after.get("ExifIFD:OffsetTimeOriginal").and_then(|v| v.as_str()), Some("+05:30"), "{name}");
+                        for key in ["ExifIFD:DateTimeOriginal", "IFD0:DateTimeOriginal"] {
+                            if let Some(t) = before.get(key).and_then(|v| v.as_str()) {
+                                assert_eq!(after.get(key).and_then(|v| v.as_str()), time::exif(t, 90).as_deref(), "{name}: {key}");
+                            }
+                        }
+                    }
+                    "place" => {
+                        let (lat, lon) = (signed(&after, "GPS:GPSLatitude", "GPS:GPSLatitudeRef").unwrap(), signed(&after, "GPS:GPSLongitude", "GPS:GPSLongitudeRef").unwrap());
+                        assert!((lat - 38.7223).abs() < 1e-6 && (lon + 9.1393).abs() < 1e-6, "{name}: {lat}, {lon}");
+                    }
+                    "title" => assert_eq!(after.get("XMP-dc:Title").map(tool_text).as_deref(), Some("Elétrico 28"), "{name}"),
+                    "author" => {
+                        assert_eq!(after.get("XMP-dc:Creator").map(tool_text).as_deref(), Some("Ana Gonçalves"), "{name}");
+                        assert_eq!(after.get("IFD0:Artist").map(tool_text).as_deref(), Some("Ana Gonçalves"), "{name}");
+                    }
+                    _ => assert!(location_tags(&after).is_empty(), "{name}: {:?}", location_tags(&after)),
+                }
+            }
+            if edit == "remove" {
+                let latitude: Vec<u8> = gps::exif_rationals(38.7223, 'N', 'S').0.iter().flat_map(|&(n, d)| {
+                    let little = now.starts_with(b"II");
+                    if little { [n.to_le_bytes(), d.to_le_bytes()].concat() } else { [n.to_be_bytes(), d.to_be_bytes()].concat() }
+                }).collect();
+                assert!(!now.windows(latitude.len()).any(|w| w == latitude.as_slice()), "{name}: Lisbon's latitude left in the file");
+            }
+            tickets.push(written.ticket);
+            states.push(now);
+        }
+        for (i, ticket) in tickets.iter().enumerate().rev() {
+            undo(&photo, ticket, &journal).unwrap_or_else(|e| panic!("{name}: undo {i}: {e:?}"));
+            assert!(std::fs::read(&photo).unwrap() == states[i], "{name}: undone byte for byte, edit {i}");
+        }
+        for (i, ticket) in tickets.iter().enumerate() {
+            redo(&photo, ticket, &journal).unwrap_or_else(|e| panic!("{name}: redo {i}: {e:?}"));
+            assert!(std::fs::read(&photo).unwrap() == states[i + 1], "{name}: redone byte for byte, edit {i}");
+        }
+        done += 1;
+        std::fs::remove_file(&photo).unwrap();
+    }
+    assert!(done >= 12, "{done} DNGs");
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+/// An entry written before the library's record 0033, a head and no stretches shared, still undoes
+/// and redoes: everything after the head is what the two share.
+#[test]
+fn a_journal_entry_of_before_still_undoes() {
+    let work = scratch("old-entry");
+    let journal = Journal::open(work.join("journal")).unwrap();
+    let tail = vec![7u8; 10_000];
+    let (old, new) = ([b"old head".as_slice(), &tail].concat(), [b"a new, longer head".as_slice(), &tail].concat());
+    let photo = work.join("photo.jpg");
+    std::fs::write(&photo, &new).unwrap();
+    let ticket = "1-2-3";
+    let side = |bytes: &[u8], head: usize| serde_json::json!({ "size": bytes.len(), "hash": journal::hash(bytes), "head": head });
+    let entry = serde_json::json!({ "photo": photo, "written": 0, "before": side(&old, 8), "after": side(&new, 18) });
+    let dir = work.join("journal");
+    std::fs::write(dir.join(format!("{ticket}.json")), entry.to_string()).unwrap();
+    std::fs::write(dir.join(format!("{ticket}.before")), &old[..8]).unwrap();
+    std::fs::write(dir.join(format!("{ticket}.after")), &new[..18]).unwrap();
+    undo(&photo, ticket, &journal).unwrap();
+    assert_eq!(std::fs::read(&photo).unwrap(), old);
+    redo(&photo, ticket, &journal).unwrap();
+    assert_eq!(std::fs::read(&photo).unwrap(), new);
     std::fs::remove_dir_all(work).unwrap();
 }

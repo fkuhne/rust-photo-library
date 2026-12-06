@@ -1,4 +1,4 @@
-//! Sets the position of copies of JPEGs, as PhotoMatch's Set Place does (record 0030), timed, and
+//! Sets the position of copies of JPEGs and DNGs, as PhotoMatch's Set Place does (record 0030), timed, and
 //! times the town search: `cargo run --release --features places --example set_place -- <folder of
 //! copies> <a town or a position>`. A town is searched for and its first match taken; a position is
 //! read as pasted. Writes into the files given; use copies. The journal goes into
@@ -39,13 +39,13 @@ fn main() {
     };
     let journal_dir = folder.join(".journal");
     let journal = Journal::open(journal_dir.clone()).unwrap();
-    let mut photos: Vec<PathBuf> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.path()).filter(|p| edit::is_jpeg(p)).collect();
+    let mut photos: Vec<PathBuf> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.path()).filter(|p| edit::writes_into(p)).collect();
     photos.sort();
     let (mut done, mut bytes) = (0, 0u64);
     let started = Instant::now();
     for photo in &photos {
         let one = Instant::now();
-        match edit::set_jpeg_position(photo, at, &journal) {
+        match edit::set_position(photo, at, &journal) {
             Ok(written) => {
                 done += 1;
                 bytes += std::fs::metadata(photo).map(|m| m.len()).unwrap_or(0);

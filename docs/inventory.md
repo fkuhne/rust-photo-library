@@ -218,3 +218,38 @@ A photo's location removed from a sidecar or a JPEG, the position and the place'
 - **Bytes left behind:** the EXIF editor left a moved or removed value's old bytes in the block, unreferenced, for every edit since step 2.24: an altitude a new position removed, a caption removed, a title longer than the one it replaced. It now zeroes them, and a directory losing an entry shrinks where it lies. The tests search each written file for the old latitude's rationals, in both byte orders, and for the names: none found.
 - **An emptied packet:** the iPhone's copy, its XMP all location, was left with a packet of empty descriptions, which Adobe's XMP Toolkit refuses ("x:xmpmeta element not found"); the writer's check caught it as `x:xmptk` changed. The reader now reads such a packet as empty, as the sidecars already did.
 - **The tests:** 164 pass, 169 with `places`; 6 new: nothing removed stays in an EXIF block; a property put back as written, a structure too, and refused where its prefix isn't bound; a sidecar's location removed whole, the rating kept, and put back; every sample JPEG's location removed and undone byte for byte; a JPEG with no location left as it is; an emptied packet read as empty.
+
+## DNGs written, 2026-12-06
+
+A DNG's details written into the file where they lie, what grows added after its image data, and the journal keeping what changed ([record 0033](../spec/decisions/0033-a-dng-s-details-written-where-they-lie-what-grows-after-its-image-the-journal-keeping-what-changed.md)), for PhotoMatch's plan step 6.11. Measured on the planning Mac, a MacBook Air (Mac15,12), Apple M3, 8 GB, macOS 14.3, with ExifTool 13.55 from Homebrew.
+
+- **The samples:** the 12 DNGs of `other-makers/` and `places/`, 280.9 MB, 10 to 87 MB each: three iPhones, five Pixels, a DJI drone, a Leica M10-R and Q2, a Ricoh GR IIIx. Before the edits, each had its directories and values first, 3 to 163 KB, then its image data, nothing after it.
+- **The runs,** on copies, one after the other, each timed for the 12:
+
+  ```sh
+  cargo run --release --example shift_jpeg -- <copies> <minutes>
+  cargo run --release --example set_text -- <copies> title "Elétrico 28"
+  cargo run --release --example remove_location -- <copies>
+  cargo run --release --features places --example set_place -- <copies> Lisbon
+  cargo run --release --example set_text -- <copies> author "Ana Gonçalves"
+  cargo run --release --example set_text -- <copies> copyright "© Ana Gonçalves"
+  cargo run --release --example set_text -- <copies> caption "Lisboa, de manhã"
+  ```
+
+  | Edit | Written | Time for all |
+  |---|---|---|
+  | Shift Time | 12 of 12 | 1,769 ms, 52 to 473 ms a photo; again later, 1,579 and 1,488 ms |
+  | Title | 12 of 12 | 1,406 ms |
+  | Remove Location | 9 of 12, three with none | 604 ms |
+  | Set Place, Lisbon | 12 of 12 | 1,263 ms |
+  | Remove Location | 12 of 12 | 1,152 ms |
+  | Author | 12 of 12 | 2,846 ms |
+  | Copyright | 12 of 12 | 1,244 ms |
+  | Caption | 12 of 12 | 1,189 ms |
+
+- **Growth:** the 12 files 58.5 KB larger after those ten edits, about 4.9 KB each; every one now has IFD0, or the Exif directory, after its image data, by the script that walked them before.
+- **The journal:** 1,653 KB for the 117 writes, about 14 KB a write, where a whole DNG would be 10 to 87 MB.
+- **Memory:** 331 to 495 MB at the peak, the maximum resident set size, for a run over the 12, the 87 MB Leica Q2 among them; 331 to 438 MB for the last four runs, once the written file was compared in 1 MB pieces and its XMP read from it in place, rather than parsed again from a copy.
+- **ExifTool's `-validate`,** before and after, on the 12: no warning new. Four went, the Pixel 3a's GPS directory, its position 0/0 with undefined references, removed. The warnings left are the cameras' own: odd offsets in the iPhone XS's Exif directory, the DJI's maker notes' offsets, the Leica M10-R's DateTimeOriginal in IFD0, the Leica Q2's XMP of type UNDEFINED, and large arrays not decoded.
+- **macOS's reader,** ImageIO, Preview's, through `sips` and a Swift script: every edited DNG opens, its pixels the same as the original's, `sips -s format bmp -Z 400` byte for byte; its author, copyright, time and XMP title read as written, no position once removed.
+- **The tests:** 167 pass, 172 with `places`; 3 new: each side of a journal entry comes back from the other and its bytes apart; every sample DNG takes each edit, keeps its strips, tiles, maker notes and DNGPrivateData byte for byte, reads in ExifTool with no warning new and Lisbon's latitude gone from its bytes once removed, then undoes and redoes byte for byte; a journal entry written before, with only its head, still undoes.

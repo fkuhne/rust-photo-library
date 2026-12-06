@@ -1,4 +1,4 @@
-//! Writes a title, caption, author or copyright into copies of JPEGs, as PhotoMatch's Metadata
+//! Writes a title, caption, author or copyright into copies of JPEGs and DNGs, as PhotoMatch's Metadata
 //! section does (record 0031), timed: `cargo run --release --example set_text -- <folder of copies>
 //! <title|caption|author|copyright> [<text>]`; no text removes it. Writes into the files given; use
 //! copies. The journal goes into `<folder>/.journal`, and its size is printed.
@@ -26,14 +26,14 @@ fn main() {
     let value = (!value.is_empty()).then_some(value);
     let journal_dir = folder.join(".journal");
     let journal = Journal::open(journal_dir.clone()).unwrap();
-    let mut photos: Vec<PathBuf> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.path()).filter(|p| edit::is_jpeg(p)).collect();
+    let mut photos: Vec<PathBuf> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.path()).filter(|p| edit::writes_into(p)).collect();
     photos.sort();
     let (mut done, mut bytes) = (0, 0u64);
     let started = Instant::now();
     for photo in &photos {
         let one = Instant::now();
         let name = photo.file_name().unwrap().to_string_lossy();
-        match edit::set_jpeg_text(photo, text, value.as_deref(), &journal) {
+        match edit::set_text(photo, text, value.as_deref(), &journal) {
             Ok(Some(written)) => {
                 done += 1;
                 bytes += std::fs::metadata(photo).map(|m| m.len()).unwrap_or(0);

@@ -45,10 +45,10 @@ cargo run --release --example focus_points -- <out> <folder>             # each 
 cargo run --release --example focus -- <out> <folder>                    # focus peaking, drawn
 cargo run --release --example clipping -- <out> <folder>                 # clipping, drawn
 cargo run --release --features places --example place_of -- <folder>    # where each was taken
-cargo run --release --example shift_jpeg -- <copies> <minutes> [zone]  # JPEGs' times moved, timed; writes into the files: use copies
-cargo run --release --features places --example set_place -- <copies> <town or position>  # JPEGs' positions set, timed, and the town search; use copies
-cargo run --release --example set_text -- <copies> <title|caption|author|copyright> [<text>]  # JPEGs' texts set, or removed without one, timed; use copies
-cargo run --release --example remove_location -- <copies>  # JPEGs' locations removed, the position and the place's name, timed; use copies
+cargo run --release --example shift_jpeg -- <copies> <minutes> [zone]  # JPEGs' and DNGs' times moved, timed; writes into the files: use copies
+cargo run --release --features places --example set_place -- <copies> <town or position>  # JPEGs' and DNGs' positions set, timed, and the town search; use copies
+cargo run --release --example set_text -- <copies> <title|caption|author|copyright> [<text>]  # JPEGs' and DNGs' texts set, or removed without one, timed; use copies
+cargo run --release --example remove_location -- <copies>  # JPEGs' and DNGs' locations removed, the position and the place's name, timed; use copies
 ```
 
 ## How it's worked on
