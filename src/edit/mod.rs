@@ -1,7 +1,7 @@
 //! A photo's details written into its file, at the photographer's word (PhotoExif's record 0012,
-//! the library's records 0029 to 0031, PhotoMatch's records 0086 and 0096 to 0098): JPEG first; a
-//! time shifted, a position set, a title, caption, author or copyright written. Only the details
-//! asked change; the image data and every other detail stay byte for byte. A new file is written
+//! the library's records 0029 to 0032, PhotoMatch's records 0086 and 0096 to 0099): JPEG first; a
+//! time shifted, a position set, a title, caption, author or copyright written, a location removed.
+//! Only the details asked change; the image data and every other detail stay byte for byte. A new file is written
 //! beside the photo, checked, then put in its place; the journal keeps what undo needs.
 
 mod exif;
@@ -24,6 +24,7 @@ use xmp_toolkit::xmp_ns;
 use crate::image_file::ImageFileReader;
 use crate::metadata::{self, Field};
 use crate::gps;
+use crate::location;
 use crate::photo::{PhotoReader, Position, Want, has_extension};
 use crate::problem::Problem;
 use crate::thumbs::make_thumbnail;
@@ -449,6 +450,75 @@ pub fn set_jpeg_text(photo: &Path, text: Text, value: Option<&str>, journal: &Jo
     jpeg::mpf_kept(&before, &after).map_err(fail)?;
     let new = after.assemble().map_err(fail)?;
     write(photo, &old, &before, &new, &after, changes, xmp_of(text), journal).map(Some)
+}
+
+/// Removes a JPEG's location (record 0032, PhotoMatch's record 0099): EXIF's whole GPS directory,
+/// its values zeroed where they lay; XMP's GPS fields, the place's name and DJI's position; IPTC's
+/// place names, where the file has IPTC. `None` where it holds none: a GPS directory with only its
+/// version, or none at all, and no name.
+pub fn remove_jpeg_location(photo: &Path, journal: &Journal) -> Result<Option<Written>, Problem> {
+    let fail = |cause: String| not_edited(photo, cause);
+    let old = std::fs::read(photo).map_err(|e| Problem::reading(photo, e))?;
+    let before = jpeg::parse(&old).map_err(fail)?;
+    let mut after = before.clone();
+    let mut changes = Vec::new();
+    let removed = |group: &str, name: &str, before: Option<String>| Change { group: group.into(), name: name.into(), before, after: None };
+
+    if let Some(i) = after.exif() {
+        let mut block = Block::parse(after.segments[i].data[EXIF_SIGNATURE.len()..].to_vec()).map_err(fail)?;
+        if block.tags(Dir::Gps).iter().any(|&tag| tag != GPS_VERSION.0) {
+            // Each GPS detail as the reader names it, for the checks and for the photographer.
+            let fields = metadata::read(photo).map_err(|e| fail(format!("can't be read: {e}")))?.fields;
+            changes.extend(fields.iter().filter(|f| f.group == "GPS").map(|f| removed("GPS", &f.name, Some(as_text(&f.value)))));
+            block.drop_dir(Dir::Gps).map_err(fail)?;
+            after.segments[i].data = [EXIF_SIGNATURE, &block.bytes].concat();
+        }
+    }
+
+    if let Some(i) = after.xmp() {
+        let text = String::from_utf8(after.segments[i].data[XMP_SIGNATURE.len()..].to_vec()).map_err(|_| fail("has an XMP packet that isn't UTF-8".into()))?;
+        let mut packet = Packet::parse(text.clone()).map_err(|e| fail(format!("has an XMP packet PhotoMatch can't read ({e})")))?;
+        let mut edited = false;
+        for (uri, prefix, name, group) in location::XMP {
+            let copies = packet.raws(uri, name);
+            if copies.is_empty() {
+                continue;
+            }
+            let was = packet.value(uri, name).map(|v| v.text()).unwrap_or_else(|| copies[0].text.clone());
+            packet.remove(uri, name).map_err(fail)?;
+            changes.push(removed(group, &format!("{prefix}:{name}"), Some(was)));
+            edited = true;
+        }
+        if edited {
+            after.segments[i].data = [XMP_SIGNATURE, same_size(&text, packet.text()).as_bytes()].concat();
+        }
+    }
+
+    if let Some(i) = after.photoshop() {
+        let mut resources = iptc::Resources::parse(&after.segments[i].data[PHOTOSHOP_SIGNATURE.len()..]).map_err(fail)?;
+        if let Some(block) = resources.iptc() {
+            let mut sets = iptc::Datasets::parse(block).map_err(fail)?;
+            let mut edited = false;
+            for (number, name) in location::IPTC {
+                let was = sets.texts(2, number).join(",");
+                if sets.remove(2, number) {
+                    changes.push(removed("IPTC", name, Some(was)));
+                    edited = true;
+                }
+            }
+            if edited {
+                resources.set_iptc(sets.assemble());
+                after.segments[i].data = [PHOTOSHOP_SIGNATURE, &resources.assemble()].concat();
+            }
+        }
+    }
+
+    if changes.is_empty() {
+        return Ok(None);
+    }
+    jpeg::mpf_kept(&before, &after).map_err(fail)?;
+    let new = after.assemble().map_err(fail)?;
+    write(photo, &old, &before, &new, &after, changes, &location::XMP, journal).map(Some)
 }
 
 /// The packet's new text kept to its old length where its padding allows, by the white space

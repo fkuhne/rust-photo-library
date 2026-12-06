@@ -349,6 +349,8 @@ pub(crate) fn iptc(record: u8, dataset: u8) -> String {
         (2, 15) => Some("Category"),
         (2, 20) => Some("SupplementalCategories"),
         (2, 25) => Some("Keywords"),
+        (2, 26) => Some("ContentLocationCode"),
+        (2, 27) => Some("ContentLocationName"),
         (2, 40) => Some("SpecialInstructions"),
         (2, 55) => Some("DateCreated"),
         (2, 60) => Some("TimeCreated"),

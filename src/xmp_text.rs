@@ -36,6 +36,17 @@ impl Value {
     }
 }
 
+/// A property as written, kept whole to be put back (record 0032): an attribute, `prefix:name="…"`,
+/// or an element, with whatever it holds, structures too; and the description it was in, by its
+/// place among the packet's descriptions.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Raw {
+    pub description: usize,
+    pub element: bool,
+    pub text: String,
+}
+
 /// An XMP packet, its text kept as it came.
 #[derive(Clone, Debug)]
 pub struct Packet {
@@ -270,6 +281,44 @@ impl Packet {
             "Seq" => Some(Value::Seq(texts(items))),
             _ => Some(Value::Bag(texts(items))),
         }
+    }
+
+    /// Every copy of the property `name` in the namespace `uri`, as written; none where it isn't.
+    pub fn raws(&self, uri: &str, name: &str) -> Vec<Raw> {
+        let Ok(scan) = self.scan(Some((uri, name))) else { return Vec::new() };
+        scan.found
+            .iter()
+            .filter_map(|found| {
+                let span = found_span(found);
+                let description = description_holding(&scan, span.0)?;
+                Some(Raw { description, element: matches!(found, Found::Element { .. }), text: self.text[span.0..span.1].trim_start().to_string() })
+            })
+            .collect()
+    }
+
+    /// Puts a property back as it was written, `raw`, into the description it was in, beside any
+    /// copy the packet holds. Refused, the packet left as it was, where that description is gone
+    /// or the property doesn't read back, its prefix no longer bound there.
+    pub fn put_raw(&mut self, uri: &str, name: &str, raw: &Raw) -> Result<(), String> {
+        let saved = self.text.clone();
+        let put = (|| {
+            let scan = self.scan(None)?;
+            let description = scan.descriptions.get(raw.description).ok_or("the description it was in is gone")?.clone();
+            if raw.element {
+                let indent = element_indent(&self.text, &description);
+                self.insert_child(&description, &format!("{indent}{}", raw.text))?;
+            } else {
+                let close = description.start.1 - if description.empty { 2 } else { 1 };
+                let before = self.text[..close].trim_end().len();
+                let indent = attribute_indent(&self.text, &description);
+                self.text.insert_str(before, &format!("{indent}{}", raw.text));
+            }
+            if self.raws(uri, name).iter().any(|r| r.text == raw.text) { Ok(()) } else { Err(format!("{name} can't be put back where it was")) }
+        })();
+        if put.is_err() {
+            self.text = saved;
+        }
+        put
     }
 
     /// Removes the property `name` in the namespace `uri`, wherever it is.
@@ -632,6 +681,39 @@ mod tests {
 
     fn read(text: &str) -> XmpMeta {
         XmpMeta::from_str_with_options(text, FromStrOptions::default().require_xmp_meta()).unwrap()
+    }
+
+    /// A property taken as written, removed, then put back reads as it did, attribute or element,
+    /// a structure too; one whose prefix isn't bound there any more is refused, the packet unchanged.
+    #[test]
+    fn a_property_removed_is_put_back_as_it_was_written() {
+        const EXT: &str = "http://iptc.org/std/Iptc4xmpExt/2008-02-29/";
+        const PS: &str = "http://ns.adobe.com/photoshop/1.0/";
+        let original = OTHER
+            .replace("xmlns:c1=", "xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\"\n    xmlns:Iptc4xmpExt=\"http://iptc.org/std/Iptc4xmpExt/2008-02-29/\"\n    xmlns:c1=")
+            .replace("c1:Kept=", "photoshop:City=\"Lisboa\" c1:Kept=")
+            .replace("   <ap:Rating>", "   <Iptc4xmpExt:LocationShown><rdf:Bag><rdf:li rdf:parseType=\"Resource\"><Iptc4xmpExt:City>Lisboa</Iptc4xmpExt:City></rdf:li></rdf:Bag></Iptc4xmpExt:LocationShown>\n   <ap:Rating>");
+        let mut packet = Packet::parse(original.clone()).unwrap();
+        let city = packet.raws(PS, "City");
+        let shown = packet.raws(EXT, "LocationShown");
+        assert_eq!(city, [Raw { description: 0, element: false, text: "photoshop:City=\"Lisboa\"".into() }]);
+        assert!(shown.len() == 1 && shown[0].element && shown[0].text.contains("<Iptc4xmpExt:City>Lisboa"), "{shown:?}");
+        packet.remove(PS, "City").unwrap();
+        packet.remove(EXT, "LocationShown").unwrap();
+        assert!(!packet.text().contains("Lisboa"));
+        packet.put_raw(EXT, "LocationShown", &shown[0]).unwrap();
+        packet.put_raw(PS, "City", &city[0]).unwrap();
+        let meta = read(packet.text());
+        assert_eq!(meta.property(PS, "City").map(|p| p.value).as_deref(), Some("Lisboa"));
+        assert_eq!(meta.property(EXT, "LocationShown[1]/Iptc4xmpExt:City").map(|p| p.value).as_deref(), Some("Lisboa"));
+        assert_eq!(packet.get("http://example.com/c1/", "Kept").as_deref(), Some("untouched & whole"), "the rest kept");
+        assert_eq!(packet.value(DC, "creator"), Some(Value::Seq(vec!["Alice".into()])));
+
+        let unbound = Raw { description: 0, element: false, text: "nowhere:City=\"Porto\"".into() };
+        let before = packet.text().to_string();
+        assert!(packet.put_raw(PS, "City", &unbound).is_err());
+        assert_eq!(packet.text(), before, "left as it was");
+        assert!(packet.put_raw(PS, "City", &Raw { description: 3, ..city[0].clone() }).is_err(), "no such description");
     }
 
     #[test]

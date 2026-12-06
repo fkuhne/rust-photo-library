@@ -10,7 +10,7 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 use xmp_toolkit::{FromStrOptions, XmpDateTime, XmpErrorType, XmpMeta, xmp_gps, xmp_ns};
 
-use crate::xmp_text::{Packet, Value};
+use crate::xmp_text::{Packet, Raw, Value};
 use crate::texts::Text;
 
 use crate::files::write_durably;
@@ -374,6 +374,58 @@ pub fn with_text(fields: &TextFields, value: Option<&str>) -> TextFields {
         _ => None,
     };
     TextFields { text: fields.text, dc, tiff }
+}
+
+/// A sidecar's location as written (record 0032, PhotoMatch's record 0099): every copy of each
+/// property a location has, the position and the place's name, kept whole, structures too, for
+/// undo; empty where the sidecar has none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocationFields {
+    pub properties: Vec<LocationProperty>,
+}
+
+/// One of them: its namespace, its name, and how it was written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocationProperty {
+    pub uri: String,
+    pub name: String,
+    pub raw: Raw,
+}
+
+impl LocationFields {
+    /// Whether the sidecar holds no location.
+    pub fn is_empty(&self) -> bool {
+        self.properties.is_empty()
+    }
+}
+
+/// The location in the sidecar at `path`, as written; empty when there's none, or no sidecar.
+pub fn location_fields(path: &Path) -> Result<LocationFields, SidecarError> {
+    let Some(packet) = packet_of(path)? else { return Ok(LocationFields::default()) };
+    let properties = crate::location::XMP
+        .iter()
+        .flat_map(|&(uri, _, name, _)| packet.raws(uri, name).into_iter().map(move |raw| LocationProperty { uri: uri.into(), name: name.into(), raw }))
+        .collect();
+    Ok(LocationFields { properties })
+}
+
+/// Writes `fields` into the sidecar at `path`: every property a location has removed, then those
+/// `fields` hold put back as they were written; all else kept. Empty `fields` remove the location;
+/// those `location_fields` read put it back. A sidecar that can't be read is left as it is.
+pub fn write_location_fields(path: &Path, fields: &LocationFields) -> Result<Stamp, SidecarError> {
+    let mut packet = packet_of(path)?.unwrap_or_else(Packet::new);
+    let failed = |e: String| SidecarError::Disk(format!("can't set the location in {}: {e}", path.display()));
+    for (uri, _, name, _) in crate::location::XMP {
+        packet.remove(uri, name).map_err(failed)?;
+    }
+    // Each goes first in its description, so the last goes in first, to keep their order.
+    for p in fields.properties.iter().rev() {
+        packet.put_raw(&p.uri, &p.name, &p.raw).map_err(failed)?;
+    }
+    write_durably(path, packet.text().as_bytes())?;
+    Ok(stamp(path).ok_or_else(|| format!("{} is gone after writing it", path.display()))?)
 }
 
 /// The sidecar at `path` as text to edit, none if it isn't there; one that can't be read is an
@@ -801,6 +853,61 @@ mod tests {
         assert_eq!(position(&photo), Some(at), "kept through a rating");
         std::fs::write(dir.join("L5.xmp"), POSITIONED).unwrap();
         assert_eq!(position(&dir.join("L5.DNG")), None, "a DNG gets no sidecar");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A sidecar with a position, a place's name in three forms, a structure among them, and a
+    /// rating, as Lightroom Classic and Photo Mechanic write them.
+    const LOCATED: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:exif="http://ns.adobe.com/exif/1.0/"
+    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+    xmlns:Iptc4xmpCore="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/"
+    xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/"
+   xmp:Rating="4"
+   exif:GPSLatitude="38,43.338N"
+   exif:GPSLongitude="9,8.358W"
+   exif:GPSAltitude="1200/10"
+   photoshop:City="Lisboa"
+   photoshop:Country="Portugal"
+   Iptc4xmpCore:Location="Alfama">
+   <Iptc4xmpExt:LocationCreated><rdf:Bag><rdf:li rdf:parseType="Resource"><Iptc4xmpExt:City>Lisboa</Iptc4xmpExt:City><Iptc4xmpExt:CountryCode>PT</Iptc4xmpExt:CountryCode></rdf:li></rdf:Bag></Iptc4xmpExt:LocationCreated>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+
+    /// The location removed from a sidecar, the rating kept; put back, it reads as before; a
+    /// sidecar with none has nothing to remove (record 0032).
+    #[test]
+    fn a_sidecar_s_location_is_removed_whole_and_put_back() {
+        let dir = folder("location");
+        let photo = dir.join("DSC7.ARW");
+        std::fs::write(&photo, b"x").unwrap();
+        let path = path_for(&photo);
+        assert!(location_fields(&path).unwrap().is_empty(), "no sidecar, no location");
+        std::fs::write(&path, LOCATED).unwrap();
+        let before = location_fields(&path).unwrap();
+        let names: Vec<&str> = before.properties.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["GPSLatitude", "GPSLongitude", "GPSAltitude", "City", "Country", "Location", "LocationCreated"]);
+        assert!(position(&photo).is_some());
+
+        write_location_fields(&path, &LocationFields::default()).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for gone in ["GPS", "Lisboa", "Portugal", "Alfama", "PT"] {
+            assert!(!text.contains(gone), "{gone} is still there:\n{text}");
+        }
+        assert_eq!(position(&photo), None);
+        assert!(location_fields(&path).unwrap().is_empty());
+        assert_eq!(read(&path).unwrap().stars, 4, "the rating kept");
+
+        write_location_fields(&path, &before).unwrap();
+        assert_eq!(location_fields(&path).unwrap(), before, "put back as it was written");
+        assert!(position(&photo).is_some());
+        let meta = parse(&path).unwrap().unwrap();
+        assert_eq!(meta.property(xmp_ns::PHOTOSHOP, "City").map(|p| p.value).as_deref(), Some("Lisboa"));
+        assert_eq!(meta.property(xmp_ns::IPTC_EXT, "LocationCreated[1]/Iptc4xmpExt:CountryCode").map(|p| p.value).as_deref(), Some("PT"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

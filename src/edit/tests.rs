@@ -434,3 +434,124 @@ fn a_written_jpeg_keeps_its_finder_tags_and_creation_date() {
     assert!(meta.modified().unwrap() > created, "the modification date now's");
     std::fs::remove_dir_all(work).unwrap();
 }
+
+/// What removing a location may change, as ExifTool names it: every location tag, the file's own
+/// dates and size, the composite values worked out from them, and the IPTC digest.
+fn may_change_location(tag: &str) -> bool {
+    let name = tag.rsplit(':').next().unwrap_or(tag);
+    tag.starts_with("System:") || tag.starts_with("Composite:") || tag.starts_with("GPS:") || tag.starts_with("XMP-exif:GPS") || tag.starts_with("XMP-iptcExt:Location") || tag.starts_with("XMP-drone-dji:")
+        || tag == "File:CurrentIPTCDigest" || tag == "Photoshop:IPTCDigest"
+        || ["City", "Sub-location", "Province-State", "Country-PrimaryLocationCode", "Country-PrimaryLocationName", "ContentLocationCode", "ContentLocationName", "State", "Country", "Location", "CountryCode"].contains(&name)
+}
+
+/// Every location tag ExifTool reads in a file, by its key.
+fn location_tags(tool: &BTreeMap<String, Json>) -> Vec<String> {
+    tool.keys().filter(|k| may_change_location(k) && !k.starts_with("System:") && !k.starts_with("Composite:") && !k.contains("IPTCDigest")).cloned().collect()
+}
+
+/// Each sample JPEG given a location in every form ExifTool writes, the position and its kin in
+/// EXIF and XMP, the place's name in IPTC and XMP, a structure among them: removed, ExifTool reads
+/// none and every other tag the same; the old position's bytes and the names are nowhere in the
+/// file; the image data stays; undo gives the file back byte for byte (record 0032).
+#[test]
+fn every_sample_jpeg_s_location_is_removed_whole_and_undone_byte_for_byte() {
+    let Some(dir) = samples() else {
+        eprintln!("no samples: the writer's sample checks skipped");
+        return;
+    };
+    let work = scratch("location");
+    let journal = Journal::open(work.join("journal")).unwrap();
+    let mut removed = 0;
+    for sample in jpegs(&dir) {
+        let photo = work.join(sample.file_name().unwrap());
+        let given = Command::new("exiftool")
+            .args(["-q", "-q", "-m", "-o"])
+            .arg(&photo)
+            .args(["-GPSLatitude=38.722300", "-GPSLatitudeRef=N", "-GPSLongitude=9.139400", "-GPSLongitudeRef=W", "-GPSAltitude=87.5", "-GPSAltitudeRef=0", "-GPSImgDirection=123.25", "-GPSDateStamp=2019:01:02"])
+            .args(["-XMP-exif:GPSLatitude=38.722300", "-XMP-exif:GPSLongitude=-9.139400"])
+            .args(["-IPTC:City=Lisboa", "-IPTC:Sub-location=Alfama", "-IPTC:Province-State=Lisboa", "-IPTC:Country-PrimaryLocationCode=PRT", "-IPTC:Country-PrimaryLocationName=Portugal"])
+            .args(["-XMP-photoshop:City=Lisboa", "-XMP-photoshop:Country=Portugal", "-XMP-iptcCore:Location=Alfama", "-XMP-iptcExt:LocationShownCity=Lisboa"])
+            .arg(&sample)
+            .status();
+        if !given.is_ok_and(|s| s.success()) {
+            eprintln!("no ExifTool: the location checks skipped");
+            std::fs::remove_dir_all(&work).unwrap();
+            return;
+        }
+        let original = std::fs::read(&photo).unwrap();
+        let before = exiftool(&photo).unwrap();
+        assert!(location_tags(&before).len() >= 15, "{}: a location in every form: {:?}", sample.display(), location_tags(&before));
+        // The latitude as EXIF holds it, three rationals, in either byte order.
+        let rationals: [(u32, u32); 3] = [(38, 1), (43, 1), (2_028, 100)];
+        let exif_latitude = |little: bool| -> Vec<u8> { rationals.iter().flat_map(|&(n, d)| if little { [n.to_le_bytes(), d.to_le_bytes()].concat() } else { [n.to_be_bytes(), d.to_be_bytes()].concat() }).collect() };
+        let found = |bytes: &[u8], needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+        let had_latitude = found(&original, &exif_latitude(true)) || found(&original, &exif_latitude(false));
+
+        let written = remove_jpeg_location(&photo, &journal).unwrap_or_else(|e| panic!("{}: {e}", sample.display())).unwrap_or_else(|| panic!("{}: nothing removed", sample.display()));
+        removed += 1;
+        let after = std::fs::read(&photo).unwrap();
+        assert_eq!(jpeg::parse(&original).unwrap().tail, jpeg::parse(&after).unwrap().tail, "{}: the image data", sample.display());
+        assert!(written.changes.iter().all(|c| c.after.is_none()), "{}: only removals", sample.display());
+        for needle in [&b"Lisboa"[..], b"Alfama", b"Portugal", b"PRT", b"GPSLatitude", b"38.7223", b"38,43"] {
+            assert!(!found(&after, needle), "{}: {} still in the file", sample.display(), String::from_utf8_lossy(needle));
+        }
+        if had_latitude {
+            assert!(!found(&after, &exif_latitude(true)) && !found(&after, &exif_latitude(false)), "{}: EXIF's latitude still in the file", sample.display());
+        }
+        let read = crate::photo::PhotoReader::read(&crate::image_file::ImageFileReader, &photo, crate::photo::Want::AtLeast(64)).unwrap();
+        assert_eq!(read.info.position, None, "{}: no position read", sample.display());
+
+        let now = exiftool(&photo).unwrap();
+        assert_eq!(location_tags(&now), Vec::<String>::new(), "{}: ExifTool reads a location", sample.display());
+        for key in before.keys().chain(now.keys()) {
+            if key.ends_with(":MPImageStart") {
+                let (was, is) = (before[key].as_u64().unwrap(), now[key].as_u64().unwrap());
+                if was != 0 {
+                    assert_eq!(is as i64 - was as i64, after.len() as i64 - original.len() as i64, "{}: {key}", sample.display());
+                }
+                continue;
+            }
+            // A warning may go, as ExifTool's own IPTC digest, stale once it added the names,
+            // matches again once they're gone; a new one may not (below).
+            if !may_change_location(key) && key != "ExifTool:Warning" {
+                assert_eq!(before.get(key), now.get(key), "{}: ExifTool reads {key} changed", sample.display());
+            }
+        }
+        assert!(!now.contains_key("ExifTool:Warning") || before.get("ExifTool:Warning") == now.get("ExifTool:Warning"), "{}: ExifTool warns {:?}", sample.display(), now.get("ExifTool:Warning"));
+        assert!(remove_jpeg_location(&photo, &journal).unwrap().is_none(), "{}: nothing left to remove", sample.display());
+
+        undo(&photo, &written.ticket, &journal).unwrap();
+        assert_eq!(std::fs::read(&photo).unwrap(), original, "{}: undone byte for byte", sample.display());
+        redo(&photo, &written.ticket, &journal).unwrap();
+        assert_eq!(std::fs::read(&photo).unwrap(), after, "{}: redone", sample.display());
+    }
+    assert!(removed >= 8, "{removed} removed");
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+/// A JPEG with no location, or a GPS directory holding only its version, is left as it is.
+#[test]
+fn a_jpeg_with_no_location_is_left_as_it_is() {
+    let Some(dir) = samples() else { return };
+    let work = scratch("no-location");
+    let journal = Journal::open(work.join("journal")).unwrap();
+    let mut checked = 0;
+    for sample in jpegs(&dir) {
+        let photo = work.join(sample.file_name().unwrap());
+        std::fs::copy(&sample, &photo).unwrap();
+        let read = crate::photo::PhotoReader::read(&crate::image_file::ImageFileReader, &photo, crate::photo::Want::AtLeast(64)).unwrap();
+        if read.info.position.is_some() {
+            continue;
+        }
+        let original = std::fs::read(&photo).unwrap();
+        let tool = exiftool(&photo);
+        if tool.as_ref().is_some_and(|t| !location_tags(t).iter().all(|k| k == "GPS:GPSVersionID")) {
+            continue;
+        }
+        assert!(remove_jpeg_location(&photo, &journal).unwrap().is_none(), "{}", sample.display());
+        assert_eq!(std::fs::read(&photo).unwrap(), original, "{}: untouched", sample.display());
+        checked += 1;
+    }
+    assert!(checked >= 4, "{checked} checked");
+    std::fs::remove_dir_all(work).unwrap();
+}

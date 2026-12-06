@@ -4,7 +4,7 @@
 //! structures.
 
 use serde_json::{Map, Value};
-use xmp_toolkit::{FromStrOptions, IterOptions, XmpMeta};
+use xmp_toolkit::{FromStrOptions, IterOptions, XmpErrorType, XmpMeta};
 
 use super::{Field, Found};
 
@@ -21,6 +21,16 @@ pub(crate) fn read(packet: &[u8], at: u64, found: &mut Found) {
     let options = if text.contains("<x:xmpmeta") { FromStrOptions::default().require_xmp_meta() } else { FromStrOptions::default() };
     let meta = match XmpMeta::from_str_with_options(text, options) {
         Ok(meta) => meta,
+        // The toolkit finds no `x:xmpmeta` in a packet with no property, as one is left when its
+        // last property is removed (record 0032): a packet still, by the text editor's reading, so
+        // read as empty, as the sidecars are. Text that isn't one stays a note.
+        Err(e) if e.error_type == XmpErrorType::XmpMetaElementMissing && crate::xmp_text::Packet::parse(text.to_string()).is_ok() => match XmpMeta::from_str_with_options(text, FromStrOptions::default()) {
+            Ok(meta) => meta,
+            Err(e) => {
+                found.note(format!("An XMP packet couldn't be read: {e}."));
+                return;
+            }
+        },
         Err(e) => {
             found.note(format!("An XMP packet couldn't be read: {e}."));
             return;
@@ -182,6 +192,18 @@ mod tests {
         read(PACKET.replace("xmp:Rating=\"3\"", "xmp:Rating=\"3\" xmp:CreateDate=\"2009-02-09\" exif:DateTimeDigitized=\"2009-01-28\"").as_bytes(), 0, &mut found);
         assert!(found.fields.iter().all(|f| f.name != "exif:DateTimeDigitized"));
         assert!(found.notes.iter().any(|n| n.contains("exif:DateTimeDigitized")), "{:?}", found.notes);
+    }
+
+    /// A packet whose last property was removed, its descriptions left empty, reads as empty, its
+    /// toolkit still listed, and no note (record 0032).
+    #[test]
+    fn a_packet_with_no_property_left_reads_as_empty() {
+        let emptied = "<?xpacket begin='\u{feff}' id='W5M0MpCehiHzreSzNTczkc9d'?>\n<x:xmpmeta xmlns:x='adobe:ns:meta/' x:xmptk='Image::ExifTool 13.55'>\n<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\n <rdf:Description rdf:about=''\n  xmlns:exif='http://ns.adobe.com/exif/1.0/'>\n </rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end='w'?>";
+        let mut found = Found::default();
+        read(emptied.as_bytes(), 0, &mut found);
+        assert!(found.notes.is_empty(), "{:?}", found.notes);
+        assert_eq!(found.fields.len(), 1, "{:?}", found.fields);
+        assert_eq!(found.fields[0].name, "x:xmptk");
     }
 
     #[test]

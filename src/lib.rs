@@ -52,6 +52,9 @@ pub mod raw;
 /// XMP sidecars beside RAW files, as Lightroom Classic and Capture One read them: only the pick,
 /// the stars and the label changed, all else kept (PhotoMatch's record 0014).
 pub mod sidecar;
+
+/// Where a photo's location lies, for removing it (record 0032).
+mod location;
 /// An XMP packet edited as text: only the properties asked for change (record 0027).
 pub mod xmp_text;
 /// The four texts a photographer writes, title, caption, author and copyright, and where each lies

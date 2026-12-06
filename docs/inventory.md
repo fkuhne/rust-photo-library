@@ -198,3 +198,23 @@ A photo's title, caption, author and copyright written into every copy a file ho
 - **What ExifTool read after:** each text in every copy the file had, and in dc and EXIF's first directory where it had none. IPTC marked UTF-8, 1:00 and 1:90 added, in the four files whose IPTC wasn't: the Canon 400D's, the α7 III's `.JPG`, the lone JPEG's and the Nikon D300's. The RX10's Korean caption, in IPTC in another encoding, replaced, and its block marked UTF-8, as that caption was its only text that wasn't ASCII. The By-line cut to its 32 bytes, "Ana Gonçalves de Albuquerque e". Sony's "Pierre Blache" replaced in EXIF, IPTC, XMP's dc and its TIFF copy.
 - **ExifTool's `-validate`** before and after, on the nine: no warning new in any file; the α7 III's `.jpg` went from 16 warnings to 14, its Artist and Copyright no longer at odd offsets.
 - **The tests:** 158 pass, 163 with `places`; 8 new, 3 of them for the writer: every sample JPEG takes each of the four texts, 36 writes, changes only its copies as ExifTool reads them, writes nothing the second time, and undoes and redoes byte for byte; a text removed goes from every copy; an IPTC block in Latin-1, made by ExifTool, keeps its other texts readable.
+
+## Locations removed, 2026-12-05
+
+A photo's location removed from a sidecar or a JPEG, the position and the place's name ([record 0032](../spec/decisions/0032-a-location-removed-whole-from-a-sidecar-or-a-jpeg-its-bytes-zeroed-put-back-as-written.md)), for PhotoMatch's plan step 6.10. Measured on the planning Mac, a MacBook Air (Mac15,12), Apple M3, 8 GB, macOS 14.3, with ExifTool 13.55 from Homebrew.
+
+- **What's removed,** from ExifTool 13.55's tables (`exiftool -listx`, the tags in its family-2 group "Location"): EXIF's whole GPS directory, its date and time stamps with it; 27 XMP `exif:GPS…` properties; `photoshop:City`, `State` and `Country`; `Iptc4xmpCore:Location` and `CountryCode`; `Iptc4xmpExt:LocationCreated` and `LocationShown`; IPTC's datasets 2:26, 2:27, 2:90, 2:92, 2:95, 2:100 and 2:101; DJI's `drone-dji` position. The list is `src/location.rs`.
+- **The run,** on copies of the nine sample JPEGs, 33.4 MB, each first given a location by ExifTool, a position and an altitude in EXIF, a latitude in XMP, a city in IPTC and XMP, a sublocation, and a city in IPTC's Extension:
+
+  ```sh
+  exiftool -o <copies>/<name> -GPSLatitude=38.7223 -GPSLatitudeRef=N -GPSLongitude=9.1394 -GPSLongitudeRef=W -GPSAltitude=87.5 \
+    -XMP-exif:GPSLatitude=38.7223 -IPTC:City=Lisboa -XMP-photoshop:City=Lisboa -XMP-iptcCore:Location=Alfama \
+    -XMP-iptcExt:LocationShownCity=Lisboa <sample>
+  cargo run --release --example remove_location -- <copies>
+  ```
+
+  9 of 9 written in 888 ms, 45 to 154 ms a photo; the journal 637 KB, about 71 KB a photo. Run again, nothing to remove: 0 written, 67 ms for the nine.
+- **ExifTool's `-validate`** before and after, on the nine: no warning new. Five went: four "IPTCDigest is not current", as ExifTool's own digest, stale once it added the city, matches again once it's gone; and the iPhone's "Missing required JPEG GPS tag GPSVersionID", its GPS directory gone.
+- **Bytes left behind:** the EXIF editor left a moved or removed value's old bytes in the block, unreferenced, for every edit since step 2.24: an altitude a new position removed, a caption removed, a title longer than the one it replaced. It now zeroes them, and a directory losing an entry shrinks where it lies. The tests search each written file for the old latitude's rationals, in both byte orders, and for the names: none found.
+- **An emptied packet:** the iPhone's copy, its XMP all location, was left with a packet of empty descriptions, which Adobe's XMP Toolkit refuses ("x:xmpmeta element not found"); the writer's check caught it as `x:xmptk` changed. The reader now reads such a packet as empty, as the sidecars already did.
+- **The tests:** 164 pass, 169 with `places`; 6 new: nothing removed stays in an EXIF block; a property put back as written, a structure too, and refused where its prefix isn't bound; a sidecar's location removed whole, the rating kept, and put back; every sample JPEG's location removed and undone byte for byte; a JPEG with no location left as it is; an emptied packet read as empty.

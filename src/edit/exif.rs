@@ -1,9 +1,11 @@
-//! An EXIF block edited where it lies (PhotoExif's record 0012, the library's record 0029): a value
-//! that fits its old room is written there, the rest zeroed; one that doesn't goes at the block's
-//! end, on a word boundary, and its entry points there. A directory that gains or loses an entry
-//! is written whole at the end, its entries in order (TIFF 6.0, section 2), and what pointed to it
-//! points there. Nothing already in the block moves: maker notes, thumbnails and every value not
-//! asked for keep their offsets.
+//! An EXIF block edited where it lies (PhotoExif's record 0012, the library's records 0029 and
+//! 0032): a value that fits its old room is written there, the rest zeroed; one that doesn't goes at
+//! the block's end, on a word boundary, its entry points there, and its old room is zeroed. A
+//! directory that gains an entry is written whole at the end, its entries in order (TIFF 6.0,
+//! section 2), what pointed to it points there, and its old place is zeroed; one that loses an entry
+//! shrinks where it lies, the entry's value zeroed. Nothing already in the block moves: maker
+//! notes, thumbnails and every value not asked for keep their offsets; and nothing removed or
+//! replaced stays behind in the block's bytes, for anyone who looks to find.
 
 /// The most a block holds in one APP1 segment: 65,533 bytes less "Exif\0\0".
 pub(crate) const MAX_BLOCK: usize = 65_533 - 6;
@@ -189,6 +191,9 @@ impl Block {
                     let at = self.append(value)?;
                     let raw = self.u32_bytes(at as u32);
                     self.put(entry + 8, &raw);
+                    if let Some((old_at, old_len)) = old.filter(|&(_, len)| len > 4) {
+                        self.bytes[old_at..old_at + old_len].fill(0);
+                    }
                 }
                 let (kind, count) = (self.u16_bytes(kind), self.u32_bytes(count));
                 self.put(entry + 2, &kind);
@@ -204,21 +209,66 @@ impl Block {
                     self.u32_bytes(at as u32)
                 };
                 let entry = self.entry(tag, kind, count, raw);
-                self.rewrite(d, dir, Some(entry), None)?;
+                self.rewrite(d, dir, entry)?;
             }
         }
         self.fits()
     }
 
-    /// Takes an entry out of a directory; whether it was there.
+    /// Takes an entry out of a directory, its value zeroed where it lay; whether it was there.
     pub(crate) fn remove(&mut self, d: Dir, tag: u16) -> Result<bool, String> {
         let Some(dir) = self.dir_at(d) else { return Ok(false) };
-        if self.find(dir, tag).is_none() {
-            return Ok(false);
-        }
-        self.rewrite(d, dir, None, Some(tag))?;
-        self.fits()?;
+        let Some(entry) = self.find(dir, tag) else { return Ok(false) };
+        self.clear_value(entry);
+        self.drop_entry(dir, entry);
         Ok(true)
+    }
+
+    /// Takes a directory out, with IFD0's pointer to it: each of its values, then the directory
+    /// itself, zeroed where they lay (record 0032), as ExifTool's `-gps:all=` leaves none. Whether
+    /// there was one.
+    pub(crate) fn drop_dir(&mut self, d: Dir) -> Result<bool, String> {
+        let pointer = match d {
+            Dir::Ifd0 => return Err("would lose its first directory".into()),
+            Dir::Exif => EXIF_POINTER,
+            Dir::Gps => GPS_POINTER,
+        };
+        let ifd0 = self.ifd0();
+        let Some(entry) = self.find(ifd0, pointer) else { return Ok(false) };
+        if let Some(dir) = self.dir_at(d) {
+            let count = self.entries_of(dir)?;
+            for i in 0..count {
+                self.clear_value(dir + 2 + i * 12);
+            }
+            self.bytes[dir..dir + 2 + count * 12 + 4].fill(0);
+        }
+        self.drop_entry(ifd0, entry);
+        Ok(true)
+    }
+
+    /// The entries of a directory, by their tags, in order; none if the block hasn't it.
+    pub(crate) fn tags(&self, d: Dir) -> Vec<u16> {
+        let Some(dir) = self.dir_at(d) else { return Vec::new() };
+        let count = self.entries_of(dir).unwrap_or(0);
+        (0..count).map(|i| self.u16(dir + 2 + i * 12)).collect()
+    }
+
+    /// An entry's value zeroed, where it lies apart from the entry.
+    fn clear_value(&mut self, entry: usize) {
+        if let Some((at, len)) = self.value_of(entry).filter(|&(_, len)| len > 4) {
+            self.bytes[at..at + len].fill(0);
+        }
+    }
+
+    /// An entry taken out of its directory where the directory lies: the entries after it, and the
+    /// next pointer, moved up by one, the room freed zeroed, the count one less.
+    fn drop_entry(&mut self, dir: usize, entry: usize) {
+        let count = self.u16(dir) as usize;
+        let end = dir + 2 + count * 12 + 4;
+        self.bytes.copy_within(entry + 12..end, entry);
+        self.bytes[end - 12..end].fill(0);
+        let less = self.u16_bytes(count as u16 - 1);
+        self.put(dir, &less);
     }
 
     fn entry(&self, tag: u16, kind: u16, count: u32, raw: [u8; 4]) -> [u8; 12] {
@@ -250,20 +300,20 @@ impl Block {
         Ok(at)
     }
 
-    /// The directory at `dir` written again at the end, with `add` among its entries in order and
-    /// `drop` left out, its next pointer kept; what pointed to it points there.
-    fn rewrite(&mut self, d: Dir, dir: usize, add: Option<[u8; 12]>, drop: Option<u16>) -> Result<usize, String> {
+    /// The directory at `dir` written again at the end, with `add` among its entries in order, its
+    /// next pointer kept; what pointed to it points there, and its old place is zeroed.
+    fn rewrite(&mut self, d: Dir, dir: usize, add: [u8; 12]) -> Result<usize, String> {
         let count = self.entries_of(dir)?;
         let mut entries: Vec<[u8; 12]> = (0..count).map(|i| self.bytes[dir + 2 + i * 12..dir + 14 + i * 12].try_into().unwrap()).collect();
         let next = self.u32(dir + 2 + count * 12);
-        entries.retain(|e| Some(self.u16_of(&e[0..2])) != drop);
-        entries.extend(add);
+        entries.push(add);
         entries.sort_by_key(|e| self.u16_of(&e[0..2]));
         let mut table = self.u16_bytes(entries.len() as u16).to_vec();
         entries.iter().for_each(|e| table.extend_from_slice(e));
         table.extend_from_slice(&self.u32_bytes(next));
         let at = self.append(&table)?;
         self.point_to(d, at)?;
+        self.bytes[dir..dir + 2 + count * 12 + 4].fill(0);
         Ok(at)
     }
 
@@ -295,7 +345,7 @@ impl Block {
             Some(entry) => self.put(entry + 8, &raw),
             None => {
                 let entry = self.entry(pointer, LONG, 1, raw);
-                self.rewrite(Dir::Ifd0, ifd0, Some(entry), None)?;
+                self.rewrite(Dir::Ifd0, ifd0, entry)?;
             }
         }
         Ok(())
@@ -346,7 +396,9 @@ mod tests {
             assert_eq!(b.ascii(Dir::Exif, 0x9011).as_deref(), Some("+05:30"));
             assert_eq!(b.ascii(Dir::Exif, 0x9003).as_deref(), Some("2017:05:07 20:04:33"), "kept in the directory written again");
             let changed: Vec<usize> = (0..snapshot.len()).filter(|&i| snapshot[i] != b.bytes[i]).collect();
-            assert!(changed.iter().all(|&i| (pointer..pointer + 4).contains(&i)), "nothing moved but the pointer to Exif: {changed:?}");
+            let old_exif = 8 + 2 + 2 * 12 + 4;
+            assert!(changed.iter().all(|&i| (pointer..pointer + 4).contains(&i) || (old_exif..old_exif + 18).contains(&i)), "nothing moved but the pointer to Exif, its old place zeroed: {changed:?}");
+            assert!(b.bytes[old_exif..old_exif + 18].iter().all(|&x| x == 0), "the old directory zeroed");
             let exif = b.dir_at(Dir::Exif).unwrap();
             assert!(exif >= before.len() && exif % 2 == 0, "at the end, on a word boundary");
             let tags: Vec<u16> = (0..b.u16(exif) as usize).map(|i| b.u16(exif + 2 + i * 12)).collect();
@@ -373,6 +425,39 @@ mod tests {
             assert!(b.remove(Dir::Exif, 0x9011).unwrap());
             assert_eq!(b.ascii(Dir::Exif, 0x9011), None);
             assert!(!b.remove(Dir::Exif, 0x9011).unwrap());
+        }
+    }
+
+    /// Nothing removed or replaced is left in the block's bytes: a value moved to the end, an entry
+    /// taken out, a whole GPS directory dropped (record 0032).
+    #[test]
+    fn nothing_removed_stays_in_the_block() {
+        let found = |b: &Block, needle: &[u8]| b.bytes.windows(needle.len()).any(|w| w == needle);
+        for little in [true, false] {
+            let mut b = block(little);
+            b.set_ascii(Dir::Ifd0, 0x010E, "A caption to replace").unwrap();
+            b.set_ascii(Dir::Ifd0, 0x010E, "A longer caption that can't fit the old room").unwrap();
+            assert!(!found(&b, b"to replace"), "the old room zeroed");
+            assert!(b.remove(Dir::Ifd0, 0x010E).unwrap());
+            assert!(!found(&b, b"can't fit"), "a removed value zeroed");
+            assert_eq!(b.ascii(Dir::Ifd0, 0x010F).as_deref(), Some("Cam"), "the others kept");
+            assert_eq!(b.ascii(Dir::Exif, 0x9003).as_deref(), Some("2017:05:07 18:34:33"));
+            let ifd0 = b.ifd0();
+            assert_eq!(b.u32(ifd0 + 2 + b.u16(ifd0) as usize * 12), 0x1234, "the next pointer kept");
+
+            b.set_rationals(Dir::Gps, 0x0002, &[(38, 1), (43, 1), (2_028, 100)]).unwrap();
+            b.set_ascii(Dir::Gps, 0x0001, "N").unwrap();
+            b.set_ascii(Dir::Gps, 0x001D, "2019:01:02").unwrap();
+            let latitude: Vec<u8> = [(38u32, 1u32), (43, 1), (2_028, 100)].iter().flat_map(|&(n, d)| [b.u32_bytes(n), b.u32_bytes(d)].concat()).collect();
+            assert!(found(&b, &latitude));
+            let length = b.bytes.len();
+            assert!(b.drop_dir(Dir::Gps).unwrap());
+            assert_eq!(b.bytes.len(), length, "nothing appended");
+            assert!(b.dir_at(Dir::Gps).is_none() && b.find(b.ifd0(), GPS_POINTER).is_none(), "no GPS directory, no pointer");
+            assert!(!found(&b, &latitude) && !found(&b, b"2019:01:02"), "its values zeroed");
+            assert_eq!(b.ascii(Dir::Ifd0, 0x010F).as_deref(), Some("Cam"));
+            assert_eq!(b.ascii(Dir::Exif, 0x9003).as_deref(), Some("2017:05:07 18:34:33"));
+            assert!(!b.drop_dir(Dir::Gps).unwrap(), "none the second time");
         }
     }
 
