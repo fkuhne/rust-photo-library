@@ -318,7 +318,17 @@ Four photos from PhotoMatch's owner's iPhone 14 Pro, for record 0034's second as
 - **Every edit left in place,** with the examples, on copies: Shift Time 1:30 later at UTC+05:30, Remove Location, Set Place Lisbon, then the four texts; each 4 of 4, 1.2 to 1.5 s for the four. The files 16.2 to 19.1 KB larger; the journal 557 KB for the 28 writes.
 - **Read by macOS's ImageIO,** through Python's Quartz bindings: each photo's pixels decoded at full size, its gain map's data and the Portrait's disparity map byte for byte the originals'; of the property groups, only `{Exif}`'s four times and zones, `{TIFF}`'s Artist, Copyright and ImageDescription, `{GPS}` and `{IPTC}` changed, `{MakerApple}` the same. ImageIO on macOS 14.3 has no ISO gain map type to ask for.
 - **ExifTool:** `-validate` OK before and after; each edit read back as written; the Live Photo's `ContentIdentifier`, the HDR headroom and gain the same.
-- **Not checked here:** Apple's Photos, at PhotoMatch's owner's look; Windows' reader, at PhotoMatch's Windows test.
+- **Not checked here:** Apple's Photos, below; Windows' reader, at PhotoMatch's Windows test.
+
+## An iPhone's Portrait and Live Photo in Photos, 2026-12-06
+
+Record 0034's second assumption, checked by PhotoMatch's owner in Apple's Photos on the Mac. Edited on the planning Mac, a MacBook Air (Mac15,12), Apple M3, 8 GB, macOS 14.3, with the examples and ExifTool 13.55.
+
+- **Sent alone, a HEIC loses both, edited or not:** the four photos above came by AirDrop without its All Photos Data option, the HEIC alone. Imported into Photos, the Portrait showed as one but its blur couldn't be changed, and the Live Photo didn't play, the original as much as each edited copy.
+- **What a Portrait and a Live Photo are, sent whole,** by AirDrop with All Photos Data on, from an iPhone 14 Pro: the Portrait, `IMG_6594.HEIC` with its depth map, `IMG_E6594.heic`, the photo as the iPhone renders it, blurred, and two `.AAE` files, property lists whose `adjustmentData`, deflated, holds the edit's settings: `DepthEffect` and `PortraitEffect`, the aperture, the focus area, the faces, and the image's `masterWidth`, `masterHeight` and orientation, no date; the Live Photo, `IMG_6742.HEIC` and `IMG_6742.MOV`, one `ContentIdentifier` in both, Apple's maker notes and the movie's Keys.
+- **The test:** each in three folders, unchanged; a title alone; and every edit, Shift Time 1:30 later at UTC+05:30, Remove Location, Set Place Lisbon and the four texts, which put the photo's time 7 hours from the movie's. Only the HEICs written, both of the Portrait's; the `.AAE` files and the movie byte for byte; each HEIC's `-validate` OK, its own Exif and XMP alone changed, the `ContentIdentifier` kept.
+- **In Photos,** each folder imported by itself into an empty library: the Portrait's depth and focus could be changed in all three, and the Live Photo played in all three.
+- **Found on the way:** the Portrait's blur lives in the `.AAE` beside the HEIC, and the Live Photo's motion in the `.MOV`, each found by the photo's name. An app that renames, moves or deletes the HEIC alone parts them.
 
 ## Manual focus, 2026-12-06
 
