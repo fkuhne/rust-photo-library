@@ -1,6 +1,7 @@
 //! What each RAW file records of where the camera focused, as LibRaw reads its maker notes (for
 //! PhotoMatch's plan step 2.80): Sony's FocusLocation, Fujifilm's FocusPixel, Olympus's
-//! AFPointSelected, Pentax's AF points, and the AF data blocks LibRaw keeps for the others. Prints
+//! AFPointSelected, Pentax's AF points, and the AF data blocks LibRaw keeps for the others; and
+//! the point `focus::point` places, Panasonic's among them, read by the library itself. Prints
 //! them beside the image's sizes, and draws each point it can place over the large view into
 //! `<out>`, a cross, to look at.
 //!

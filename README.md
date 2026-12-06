@@ -11,7 +11,7 @@ It holds what those apps had been copying from one another, in one place, with i
 - **Checking photos from their RAW data,** not their previews:
   - **clipping:** the highlights that clip and the shadows that sink, from the sensor's own values;
   - **focus peaking:** where a photo is in focus and still, judged against the sensor's own noise in each band of brightness, so that sharpening isn't taken for focus, nor a blur of motion's streaks;
-  - **the camera's focus point,** decoded from Sony's, Fujifilm's, Olympus's, Canon's and Nikon's maker notes, Nikon's named points placed by the Focus Points plugin's maps, and whether the photo is in focus there.
+  - **the camera's focus point,** decoded from Sony's, Fujifilm's, Olympus's, Canon's, Nikon's and Panasonic's maker notes, Nikon's named points placed by the Focus Points plugin's maps, and whether the photo is in focus there.
 - **What tells a burst:** each photo's time to the millisecond, its camera's drive mode, by maker, and its body's serial number, the milliseconds kept by a small C++ callback on LibRaw's own reading of the file.
 - **Where a photo was taken,** named offline: its town, region and country, from GeoNames' places, with the feature `places`.
 - **Folder listing,** with a RAW file and the JPEG shot beside it shown as one photo.

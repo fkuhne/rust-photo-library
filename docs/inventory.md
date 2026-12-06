@@ -284,3 +284,26 @@ A HEIC's Exif and XMP items written where they lie, or at the file's end, and ma
 - **macOS's reader,** ImageIO, through `sips -s format bmp -Z 400` and a Swift script: every edited HEIC opens, its pixels byte for byte the original's, its time, title and position read as written.
 - **Memory held by ImageIO:** the first runs peaked at 654 to 928 MB. A loop of ten decodes of the iPhone's HEIC at 4,096 pixels showed why: about 95 MB more each, up to about 620 MB, on a thread with no autorelease pool of its own, against 243 to 288 MB with one emptied after each decode. `os_image::decode` now makes its own pool on macOS; ten reads through `Readers` on a thread of its own then stayed at 244 to 337 MB.
 - **The tests:** 168 pass, 173 with `places`; 1 new, run on the nine files `heics` makes where ExifTool and `sips` are installed: each takes Shift Time where it has a time, Set Place, a title, an author and Remove Location, its image items byte for byte the same, ExifTool reading only what was asked as changed and no warning new, Lisbon's latitude in neither byte order left once removed; then undoes and redoes byte for byte.
+
+## Panasonic's focus point, 2026-12-06
+
+Panasonic's `AFPointPosition` and `AFAreaSize` read from the maker notes in an RW2's embedded JPEG ([record 0035](../spec/decisions/0035-panasonic-s-focus-point-read-from-its-maker-notes-in-the-rw2-s-embedded-jpeg-on-the-sensor-s-frame.md)), for PhotoMatch's owner, whose Lumix S9's files showed none. Measured on the planning Mac, a MacBook Air (Mac15,12), Apple M3, 8 GB, macOS 14.3, with ExifTool 13.55.
+
+- **The files:** the two sample RW2s, `other-makers/Panasonic-DC-S5M2.RW2` and `Panasonic-DC-GH7.RW2`; `older-formats/Panasonic-DMC-FZ8.RAW`; and two of the owner's from a DC-S9, a portrait photo, Orientation "Rotate 90 CW", focused in Zone AF, and one focused by hand. Not in the samples: the owner's own.
+- **The run,** on clones of the five:
+
+  ```sh
+  cargo run --release --example focus_points -- <out> <folder>
+  ```
+
+  | File | ExifTool's AFPointPosition · AFAreaSize | Read, upright · box | Verdict, Mid, in |
+  |---|---|---|---|
+  | S9, portrait, Zone AF | 0.54 0.44 · 0.0449 0.0586 | 0.559, 0.545 · 0.059 × 0.045 | in focus, 246 ms |
+  | S9, manual focus | n/a · n/a | none | |
+  | GH7, 1-area | 0.5 0.5 · 0.0498 0.0742 | 0.500, 0.502 · 0.050 × 0.074 | in focus, 274 ms |
+  | S5 II, Full Area | 0.5 0.5 · 0.0205 0.0313 | 0.500, 0.500 · 0.021 × 0.031 | in focus, 263 ms |
+  | FZ8, 2007 | none | none | |
+
+- **Which frame:** the S9's point drawn over its focus marks both ways, on the sensor's frame turned with the photo, and on the upright photo's: the first on the ornament's sharp pattern, the second on its neck's edge. The areas are square on the sensor's frame, 123 × 125 pixels for the S5 II, 288 × 322 for the GH7, 270 × 234 for the S9, against 180 × 352 for the S9 upright. The Focus Points plugin reads them on the frame before it's turned, too.
+- **What's read:** the RW2's header and IFD0, then the embedded JPEG's first 256 KB at most, for its APP1; the raw data isn't. The verdict's time is the RAW file's unpacking, as for every maker.
+- **The tests:** the reader on made-up EXIF blocks in both byte orders, "n/a", "none" and zeros as none, an area missing; an RW2's start made in a test; the samples' points where they're found. 171 tests pass, 176 with `places`.

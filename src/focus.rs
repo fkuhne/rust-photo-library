@@ -103,9 +103,11 @@ const STEEP_OF_SOFT: f64 = 0.25;
 /// `FocusLocation`, its frame's width and height and the point's x and y; Fujifilm's `FocusPixel`,
 /// over its embedded JPEG's size, as the Exif image size gives it for a RAF file; Olympus's
 /// `AFPointSelected`, a box in shares of the frame; Canon's and Nikon's AF blocks, as `af` reads
-/// them (the library's step 2.17, record 0022), with the AF area's size where they record one.
-/// Turned as the photo is. `None` where none is recorded, zeros or a point outside its frame; and
-/// for every other maker.
+/// them (the library's step 2.17, record 0022), with the AF area's size where they record one;
+/// Panasonic's `AFPointPosition` and `AFAreaSize`, shares of the frame as the sensor sees it, read
+/// by `panasonic` as LibRaw doesn't keep them (the library's step 2.30, record 0035). Turned as the
+/// photo is. `None` where none is recorded, zeros or a point outside its frame; and for every
+/// other maker.
 pub fn point(path: &Path) -> Result<Option<Point>, Problem> {
     let mut image = raw::open(path)?;
     let ptr: *mut rsraw_sys::libraw_data_t = image.as_mut();
@@ -120,6 +122,10 @@ pub fn point(path: &Path) -> Result<Option<Point>, Problem> {
     } else if make.starts_with("Nikon") || make.starts_with("NIKON") {
         let found = af_block(data, &[0x00b7]).and_then(|(block, little, version)| af::nikon(block, version, little, &model));
         (found.map(|b| (b.x, b.y, b.aspect)), found.and_then(|b| b.size))
+    } else if make.starts_with("Panasonic") {
+        let (w, h) = (data.sizes.width as f64, data.sizes.height as f64);
+        let found = crate::panasonic::af(path).filter(|_| w > 0.0 && h > 0.0);
+        (found.map(|af| (af.x, af.y, w / h)), found.and_then(|af| af.size))
     } else {
         (point_of_others(data, &make), None)
     };

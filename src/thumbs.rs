@@ -522,8 +522,9 @@ fn focus_name(path: &Path, shown: (u32, u32), level: crate::focus::Level, colour
     Ok(format!("{}-focus-v{FOCUS_VERSION}-{}-{r:02x}{g:02x}{b:02x}-{}x{}.png", cache_key(path)?, level.name(), shown.0, shown.1))
 }
 
-/// The version of the focus point's verdict, as `FOCUS_VERSION`.
-const FOCUS_POINT_VERSION: u32 = 2;
+/// The version of the focus point's verdict, as `FOCUS_VERSION`; 3 since Panasonic's points are read,
+/// so that a Panasonic file kept as having none is read again.
+const FOCUS_POINT_VERSION: u32 = 3;
 
 fn focus_point_name(path: &Path, shown: (u32, u32), level: crate::focus::Level) -> Result<String, Problem> {
     Ok(format!("{}-fpoint-v{FOCUS_POINT_VERSION}-{}-{}x{}.json", cache_key(path)?, level.name(), shown.0, shown.1))

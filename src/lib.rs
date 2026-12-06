@@ -28,6 +28,9 @@ pub mod focus;
 pub mod files;
 /// A position as text: written as XMP and EXIF have it, read as photographers paste it (record 0030).
 pub mod gps;
+// Panasonic's maker notes, which LibRaw doesn't keep, for `focus::point` (the library's step 2.30,
+// record 0035).
+mod panasonic;
 /// A folder's photos, with its subfolders, and what in it couldn't be opened (record 0007).
 pub mod folder;
 /// Image files through the `image` crate, with their EXIF (PhotoMatch's record 0010).
