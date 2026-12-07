@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 
+use crate::apple;
 use crate::problem::Problem;
 use crate::trashing::{self, Trashed};
 
@@ -189,14 +190,18 @@ pub struct Renaming {
 impl Renaming {
     /// The photo's files, as `trashing::files_of` lists them, each named `stem` before its own
     /// extension, in its own folder: `DSC0001.ARW`, `.JPG` and `.xmp` as `Paris_001.ARW`, `.JPG`
-    /// and `.xmp`.
+    /// and `.xmp`; an iPhone's edited render and its original's adjustments with Apple's letter
+    /// kept, `IMG_E6594.heic` and `IMG_O6594.AAE` as `Paris_E001.heic` and `Paris_O001.AAE`
+    /// (record 0038).
     pub fn to_stem(photo: &Path, companion: Option<&Path>, stem: &str) -> Self {
+        let from = photo.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let files = trashing::files_of(photo, companion)
             .into_iter()
             .map(|file| {
+                let stem = apple::renamed(&file.file_stem().unwrap_or_default().to_string_lossy(), &from, stem);
                 let name = match file.extension() {
                     Some(ext) => format!("{stem}.{}", ext.to_string_lossy()),
-                    None => stem.to_owned(),
+                    None => stem,
                 };
                 let to = file.with_file_name(name);
                 (file, to)
@@ -332,7 +337,12 @@ fn taken_by(list: &[Renaming]) -> Vec<Option<PathBuf>> {
                 }
                 stems
             });
-            stems.get(&folded_stem(r.to())).and_then(|files| files.iter().find(|f| !held.contains(&folded(f))).cloned())
+            // Each name the photo's files take: an edited render's too, which a file of its name
+            // would otherwise be taken for.
+            let mut wanted: Vec<String> = r.files.iter().map(|(_, to)| folded_stem(to)).collect();
+            wanted.sort();
+            wanted.dedup();
+            wanted.iter().find_map(|stem| stems.get(stem).and_then(|files| files.iter().find(|f| !held.contains(&folded(f))).cloned()))
         })
         .collect()
 }
@@ -356,8 +366,7 @@ pub fn number_taken(list: &mut [Renaming]) -> Vec<usize> {
         let folder = list[i].to().parent().unwrap_or(Path::new("")).to_path_buf();
         let others: HashSet<String> = std::fs::read_dir(&folder).into_iter().flatten().flatten().filter(|e| !held.contains(&folded(&e.path()))).map(|e| folded_stem(&e.path())).collect();
         let free = (2..10_000).map(|n| list[i].files.iter().map(|(from, to)| (from.clone(), to.with_file_name(numbered(to, n)))).collect::<Vec<_>>()).find(|files| {
-            let stem = folded_stem(&files[0].1);
-            !others.contains(&stem) && !names.contains(&folded(&files[0].1.with_extension(""))) && files.iter().all(|(from, to)| free_for(from, to))
+            files.iter().all(|(_, to)| !others.contains(&folded_stem(to))) && !names.contains(&folded(&files[0].1.with_extension(""))) && files.iter().all(|(from, to)| free_for(from, to))
         });
         if let Some(files) = free {
             list[i].files = files;
@@ -757,6 +766,59 @@ mod tests {
             result.unwrap();
         });
         assert_eq!(names(&dir), ["DSC0001.ARW", "DSC0001.JPG", "DSC0001.xmp"], "named back");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An iPhone's Portrait, `IMG_6594`, its render, its adjustments and the original's, and its
+    /// Live Photo, `IMG_6742` and its movie: renamed with Apple's letters kept, named back, moved
+    /// and copied whole, Keep Both numbering every file alike (record 0038).
+    #[test]
+    fn an_iphone_photo_s_files_go_with_it_apple_s_letters_kept() {
+        let dir = folder("iphone");
+        for name in ["IMG_6594.HEIC", "IMG_E6594.heic", "IMG_6594.AAE", "IMG_O6594.AAE", "IMG_6742.HEIC", "IMG_6742.MOV"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        let portrait = Renaming::to_stem(&dir.join("IMG_6594.HEIC"), Some(&dir.join("IMG_E6594.heic")), "Paris_001");
+        let live = Renaming::to_stem(&dir.join("IMG_6742.HEIC"), None, "Lisbon");
+        let mut placed = Vec::new();
+        rename(&[portrait, live], &mut |_, result| placed.push(result.unwrap()));
+        assert_eq!(names(&dir), ["Lisbon.HEIC", "Lisbon.MOV", "Paris_001.AAE", "Paris_001.HEIC", "Paris_E001.heic", "Paris_O001.AAE"]);
+        assert_eq!(std::fs::read_to_string(dir.join("Paris_O001.AAE")).unwrap(), "IMG_O6594.AAE");
+        assert_eq!(placed[0].companion.as_deref(), Some(dir.join("Paris_E001.heic").as_path()));
+        // The listing pairs the render again by its new name.
+        let listed = crate::photo::pair(vec![dir.join("Lisbon.HEIC"), dir.join("Paris_001.HEIC"), dir.join("Paris_E001.heic")]);
+        assert_eq!(listed[1], (dir.join("Paris_001.HEIC"), Some(dir.join("Paris_E001.heic"))));
+        rename(&placed.iter().map(Renaming::back).collect::<Vec<_>>(), &mut |_, result| {
+            result.unwrap();
+        });
+        assert_eq!(names(&dir), ["IMG_6594.AAE", "IMG_6594.HEIC", "IMG_6742.HEIC", "IMG_6742.MOV", "IMG_E6594.heic", "IMG_O6594.AAE"], "named back");
+
+        // Moved into a folder that has the Live Photo's name already: Keep Both numbers both files.
+        let into = dir.join("Trip");
+        std::fs::create_dir_all(&into).unwrap();
+        std::fs::write(into.join("IMG_6742.MOV"), b"another movie").unwrap();
+        let live = dir.join("IMG_6742.HEIC");
+        assert!(clashes(&live, None, &into));
+        let number = free_number(&live, None, &into);
+        place(&live, None, &into, How::Move, Some(number), &|_| {}).unwrap();
+        place(&dir.join("IMG_6594.HEIC"), Some(&dir.join("IMG_E6594.heic")), &into, How::Copy, None, &|_| {}).unwrap();
+        assert_eq!(names(&into), ["IMG_6594.AAE", "IMG_6594.HEIC", "IMG_6742-2.HEIC", "IMG_6742-2.MOV", "IMG_6742.MOV", "IMG_E6594.heic", "IMG_O6594.AAE"]);
+        assert_eq!(names(&dir), ["IMG_6594.AAE", "IMG_6594.HEIC", "IMG_E6594.heic", "IMG_O6594.AAE", "Trip"], "the copy's originals stay");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file outside the run with a render's new name would be taken for it: the name is taken.
+    #[test]
+    fn a_render_s_new_name_another_file_has_is_taken() {
+        let dir = folder("iphone-taken");
+        for name in ["IMG_6594.HEIC", "IMG_E6594.heic", "IMG_6594.AAE", "Paris_E001.jpg"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        let mut list = [Renaming::to_stem(&dir.join("IMG_6594.HEIC"), Some(&dir.join("IMG_E6594.heic")), "Paris_001")];
+        assert_eq!(taken(&list), [true]);
+        assert_eq!(number_taken(&mut list), [0]);
+        let to: Vec<String> = list[0].files().iter().map(|(_, to)| to.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(to, ["Paris_001-2.HEIC", "Paris_E001-2.heic", "Paris_001-2.AAE"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

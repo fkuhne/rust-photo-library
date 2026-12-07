@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::apple;
 use crate::problem::Problem;
 use crate::sidecar;
 
@@ -34,14 +35,21 @@ struct Gone {
     since: i64,
 }
 
-/// A photo's files: itself, the JPEG shot beside it, and its sidecar if it has one. A sidecar
-/// beside a file that gets none, as a JPEG alone, isn't the photo's, and stays.
+/// A photo's files: itself, its companion, the JPEG shot beside it or an iPhone's edited render,
+/// its sidecar if it has one, and an iPhone's files beside it, its adjustments and its Live
+/// Photo's movie (record 0038). A sidecar beside a file that gets none, as a JPEG alone, isn't the
+/// photo's, and stays.
 pub fn files_of(photo: &Path, companion: Option<&Path>) -> Vec<PathBuf> {
     let mut files = vec![photo.to_path_buf()];
     files.extend(companion.map(Path::to_path_buf));
     let sidecar = sidecar::path_for(photo);
     if sidecar::has_sidecar(photo) && sidecar.is_file() && !files.contains(&sidecar) {
         files.push(sidecar);
+    }
+    for file in apple::files_beside(photo) {
+        if !files.contains(&file) {
+            files.push(file);
+        }
     }
     files
 }
@@ -201,6 +209,19 @@ mod tests {
         assert_eq!(files_of(&dir.join("DSC2.ARW"), None), [dir.join("DSC2.ARW")], "no sidecar yet");
         assert_eq!(files_of(&dir.join("Lone.jpg"), None), [dir.join("Lone.jpg")], "a JPEG's sidecar isn't one PhotoMatch writes, and stays");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_iphone_photo_s_files_are_its_render_its_adjustments_and_its_movie() {
+        let dir = folder("iphone");
+        for name in ["IMG_6594.HEIC", "IMG_E6594.heic", "IMG_6594.AAE", "IMG_O6594.AAE", "IMG_6742.HEIC", "IMG_6742.MOV"] {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        let portrait = files_of(&dir.join("IMG_6594.HEIC"), Some(&dir.join("IMG_E6594.heic")));
+        let live = files_of(&dir.join("IMG_6742.HEIC"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(portrait, [dir.join("IMG_6594.HEIC"), dir.join("IMG_E6594.heic"), dir.join("IMG_6594.AAE"), dir.join("IMG_O6594.AAE")]);
+        assert_eq!(live, [dir.join("IMG_6742.HEIC"), dir.join("IMG_6742.MOV")]);
     }
 
     /// The system's own Trash: the photo's files go there, and come back byte for byte.

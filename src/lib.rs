@@ -14,6 +14,9 @@ pub use rsraw_sys;
 // Canon's and Nikon's AF blocks, for `focus::point` (the library's step 2.17, record 0022).
 mod af;
 mod af_numbers;
+/// An iPhone's files beside a photo, its adjustments, its Live Photo's movie and its edited render,
+/// found by Apple's names, to go wherever the photo goes (record 0038).
+pub mod apple;
 /// The camera's details a photographer sets, its maker, model, lens and settings, read from what's
 /// typed, and every place each lies (record 0037).
 pub mod camera;

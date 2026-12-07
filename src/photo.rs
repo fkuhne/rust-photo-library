@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use image::ImageFormat;
 use serde::{Deserialize, Serialize};
 
+use crate::apple;
 use crate::drive::Drive;
 use crate::image_file::{self, ImageFileReader};
 use crate::problem::Problem;
@@ -193,20 +194,40 @@ pub(crate) fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 
 /// The photos to show among `files`, in their order, each with the JPEG shot beside it, if
 /// any. A JPEG with the same name as a RAW file in the same folder shows once, as the RAW
-/// file (record 0011).
+/// file (record 0011). So does an iPhone's edited render beside its original, `IMG_E6594.heic`
+/// beside `IMG_6594.HEIC`, where Apple's adjustments lie beside the original too (record 0038).
 pub fn pair(files: Vec<PathBuf>) -> Vec<(PathBuf, Option<PathBuf>)> {
     let key = |p: &Path| (p.parent().map(Path::to_path_buf), p.file_stem().map(|s| s.to_string_lossy().to_lowercase()));
     let is_jpeg = |p: &Path| has_extension(p, &["jpg", "jpeg"]);
     let raws: HashMap<_, ()> = files.iter().filter(|p| raw::is_raw(p)).map(|p| (key(p), ())).collect();
     let mut jpegs: HashMap<_, PathBuf> = files.iter().filter(|p| is_jpeg(p) && raws.contains_key(&key(p))).map(|p| (key(p), p.clone())).collect();
-    files
+    let mut paired: Vec<(PathBuf, Option<PathBuf>)> = files
         .into_iter()
         .filter(|p| !(is_jpeg(p) && raws.contains_key(&key(p))))
         .map(|p| {
             let companion = if raw::is_raw(&p) { jpegs.remove(&key(&p)) } else { None };
             (p, companion)
         })
-        .collect()
+        .collect();
+    // An edited render: an image named with Apple's E, beside a photo with no companion yet whose
+    // adjustments lie beside it, which the folder is asked of only where such a name is listed.
+    let images: HashMap<_, usize> = paired.iter().enumerate().filter(|(_, (p, _))| !raw::is_raw(p)).map(|(i, (p, _))| (key(p), i)).collect();
+    let mut renders = std::collections::HashSet::new();
+    for i in 0..paired.len() {
+        let (photo, companion) = &paired[i];
+        if companion.is_some() || renders.contains(&i) {
+            continue;
+        }
+        let Some(stem) = photo.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
+        let render = (photo.parent().map(Path::to_path_buf), Some(apple::lettered(&stem, 'E').to_lowercase()));
+        if let Some(&j) = images.get(&render) {
+            if j != i && !renders.contains(&j) && paired[j].1.is_none() && apple::adjusted(photo) {
+                renders.insert(j);
+                paired[i].1 = Some(paired[j].0.clone());
+            }
+        }
+    }
+    paired.into_iter().enumerate().filter(|(i, _)| !renders.contains(i)).map(|(_, entry)| entry).collect()
 }
 
 #[cfg(test)]
@@ -225,6 +246,31 @@ mod tests {
                 ("/a/DSC3.NEF".into(), None),
                 ("/a/DSC3.tif".into(), None),
                 ("/b/DSC1.jpeg".into(), None),
+            ]
+        );
+    }
+
+    /// An iPhone's edited render shows once, as its original, where Apple's adjustments lie beside
+    /// the original (record 0038); without them, an E in a name is no render.
+    #[test]
+    fn an_iphone_s_edited_render_shows_once_as_its_original() {
+        let dir = std::env::temp_dir().join(format!("photo-library-photo-renders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = ["IMG_6594.HEIC", "IMG_6594.AAE", "IMG_E6594.heic", "IMG_6600.JPG", "IMG_O6600.AAE", "IMG_E6600.JPG", "IMG_6700.HEIC", "IMG_E6700.heic"];
+        for name in names {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        let files: Vec<PathBuf> = names.iter().filter(|n| !n.ends_with(".AAE")).map(|n| dir.join(n)).collect();
+        let shown: Vec<_> = pair(files).into_iter().map(|(p, c)| (p.file_name().unwrap().to_string_lossy().into_owned(), c.map(|c| c.file_name().unwrap().to_string_lossy().into_owned()))).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            shown,
+            [
+                ("IMG_6594.HEIC".into(), Some("IMG_E6594.heic".into())),
+                ("IMG_6600.JPG".into(), Some("IMG_E6600.JPG".into())),
+                ("IMG_6700.HEIC".into(), None),
+                ("IMG_E6700.heic".into(), None),
             ]
         );
     }

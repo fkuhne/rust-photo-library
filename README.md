@@ -7,7 +7,7 @@ It holds what those apps had been copying from one another, in one place, with i
 - **Reading photos:** RAW files from some 1,300 cameras through [LibRaw](https://www.libraw.org) 0.22.3, built from source; JPEG, PNG, WebP, TIFF, BMP and GIF through the `image` crate, with their EXIF; HEIC and AVIF through the system's own decoders, ImageIO on macOS and WIC on Windows. Behind one interface, each photo upright as its camera held it.
 - **Thumbnails,** from a RAW file's embedded previews or the image itself, cached on disk, and RAW data developed at full size where a camera's preview is too small.
 - **Ratings in XMP sidecars:** pick, stars, colour label and keywords, written beside each RAW file as Lightroom Classic writes them, everything else in a sidecar kept, and another app's changes taken in.
-- **Files handled safely:** moving, copying, renaming and the Trash, each photo with its JPEG and its sidecar, never written over another file, and undone. The originals are never changed.
+- **Files handled safely:** moving, copying, renaming and the Trash, each photo with its JPEG and its sidecar, and an iPhone's with its edited render, its adjustments and its Live Photo's movie, never written over another file, and undone. The originals are never changed.
 - **A photo's details edited:** its capture time, its place, its title, caption, author and copyright, and its camera's details, written into a JPEG's, a DNG's or a HEIC's own file, or a RAW file's sidecar; the image data and every detail not asked for checked the same before a file is replaced, and every edit undone from a journal. A RAW file is never written.
 - **Checking photos from their RAW data,** not their previews:
   - **clipping:** the highlights that clip and the shadows that sink, from the sensor's own values;
@@ -17,7 +17,7 @@ It holds what those apps had been copying from one another, in one place, with i
 - **Where a photo was taken,** named offline: its town, region and country, from GeoNames' places, with the feature `places`.
 - **Folder listing,** with a RAW file and the JPEG shot beside it shown as one photo.
 
-About 16,700 lines of Rust, with 188 tests, 5 of them with `places`.
+About 16,900 lines of Rust, with 195 tests, 5 of them with `places`.
 
 ## Building and testing
 
