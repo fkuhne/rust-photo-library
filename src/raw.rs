@@ -19,7 +19,7 @@ const DEVELOPED_QUALITY: u8 = 90;
 /// only with GoPro's SDK, and Sigma's `.x3f`, only with code it leaves off by default; and the
 /// oldest cameras' formats, for which it has no colour matrix: `.mdc`, `.dc2`, `.k25`, `.kc2`,
 /// `.pxn` and `.bay`.
-const EXTENSIONS: &[&str] = &[
+pub(crate) const EXTENSIONS: &[&str] = &[
     // PhotoMatch's first ten (its plan steps 2.4 and later).
     "arw", "cr2", "cr3", "nef", "raf", "dng", "rw2", "rwl", "orf", "pef",
     // Each read and developed from a sample from raw.pixls.us (record 0009).
@@ -51,6 +51,34 @@ pub fn read_developed(path: &Path, full: bool) -> Result<Photo, Problem> {
 /// (record 0016), on Windows through its wide-character call (record 0031).
 pub(crate) fn open(path: &Path) -> Result<rsraw::RawImage, Problem> {
     rsraw::RawImage::open_file(path).map_err(|e| opening_problem(path, e))
+}
+
+/// The XMP packet embedded in a RAW file, by its camera or another app, byte for byte as the file
+/// holds it and as `exiftool -b -xmp` gives it, found by LibRaw in any format it reads (record
+/// 0039); `None` where it holds none or can't be opened. In a TIFF-based file and a CR3, LibRaw
+/// counts in `xmplen` a zero byte of its own after the packet, which is left off; in a Fujifilm
+/// RAF, `xmplen` is the packet's own length, whose last byte may be a zero of the file's (LibRaw
+/// 0.22.3's `tiff.cpp`, `cr3_parser.cpp` and `fuji.cpp`).
+pub(crate) fn embedded_xmp(path: &Path) -> Option<Vec<u8>> {
+    let raw = open(path).ok()?;
+    let data: &rsraw_sys::libraw_data_t = raw.as_ref();
+    let (len, at) = (data.idata.xmplen as usize, data.idata.xmpdata);
+    if len == 0 || at.is_null() {
+        return None;
+    }
+    // SAFETY: LibRaw keeps `xmplen` bytes at `xmpdata` while the file is open, and `raw` is.
+    let mut packet = unsafe { std::slice::from_raw_parts(at as *const u8, len) }.to_vec();
+    if !is_raf(path) && packet.last() == Some(&0) {
+        packet.pop();
+    }
+    Some(packet)
+}
+
+/// Whether a file is a Fujifilm RAF, by the name its first bytes give, as LibRaw knows it.
+fn is_raf(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 15];
+    std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut head)).is_ok() && &head == b"FUJIFILMCCD-RAW"
 }
 
 /// What tells a burst (record 0023): the time's milliseconds, as LibRaw reads EXIF's

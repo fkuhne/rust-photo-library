@@ -177,8 +177,7 @@ pub fn write(path: &Path, rating: Rating, tags: &[String]) -> Result<Stamp, Side
     let now = XmpDateTime::current().map_err(|e| failed(e.to_string()))?;
     packet.set(xmp_ns::XMP, "xmp", "MetadataDate", &text(&now.to_string())).map_err(failed)?;
 
-    write_durably(path, packet.text().as_bytes())?;
-    Ok(stamp(path).ok_or_else(|| format!("{} is gone after writing it", path.display()))?)
+    save(path, &mut packet)
 }
 
 /// What a RAW file's sidecar says of the photo, beside its rating, for an app to show over what the
@@ -294,8 +293,7 @@ pub fn write_time_fields(path: &Path, fields: &TimeFields) -> Result<Stamp, Side
             None => packet.remove(uri, name).map_err(failed)?,
         }
     }
-    write_durably(path, packet.text().as_bytes())?;
-    Ok(stamp(path).ok_or_else(|| format!("{} is gone after writing it", path.display()))?)
+    save(path, &mut packet)
 }
 
 /// The position fields of a sidecar, each as written, `None` where absent (record 0030): the
@@ -331,8 +329,7 @@ pub fn write_place_fields(path: &Path, fields: &PlaceFields) -> Result<Stamp, Si
             None => packet.remove(xmp_ns::EXIF, name).map_err(failed)?,
         }
     }
-    write_durably(path, packet.text().as_bytes())?;
-    Ok(stamp(path).ok_or_else(|| format!("{} is gone after writing it", path.display()))?)
+    save(path, &mut packet)
 }
 
 /// The fields of a position set at `at`: its latitude and longitude, no altitude.
@@ -385,8 +382,7 @@ pub fn write_text_fields(path: &Path, fields: &TextFields) -> Result<Stamp, Side
             None => packet.remove(uri, name).map_err(failed)?,
         }
     }
-    write_durably(path, packet.text().as_bytes())?;
-    Ok(stamp(path).ok_or_else(|| format!("{} is gone after writing it", path.display()))?)
+    save(path, &mut packet)
 }
 
 /// `fields` with their text set to `value`, or removed where `None` or blank: Dublin Core's in its
@@ -445,8 +441,7 @@ pub fn write_camera_fields(path: &Path, fields: &CameraFields) -> Result<Stamp, 
             None => packet.remove(c.uri, c.name).map_err(failed)?,
         }
     }
-    write_durably(path, packet.text().as_bytes())?;
-    Ok(stamp(path).ok_or_else(|| format!("{} is gone after writing it", path.display()))?)
+    save(path, &mut packet)
 }
 
 /// `fields` with their detail set to `value`, or removed from every copy where `None`: the main
@@ -526,12 +521,53 @@ pub fn write_location_fields(path: &Path, fields: &LocationFields) -> Result<Sta
     for p in fields.properties.iter().rev() {
         packet.put_raw(&p.uri, &p.name, &p.raw).map_err(failed)?;
     }
-    write_durably(path, packet.text().as_bytes())?;
-    Ok(stamp(path).ok_or_else(|| format!("{} is gone after writing it", path.display()))?)
+    save(path, &mut packet)
 }
 
 /// The sidecar at `path` as text to edit, none if it isn't there; one that can't be read is an
 /// error, so that it's left as it is.
+/// Writes `packet` as the sidecar at `path`, with the digest of the RAW file's embedded XMP where
+/// it has none, and returns the sidecar's stamp after.
+fn save(path: &Path, packet: &mut Packet) -> Result<Stamp, SidecarError> {
+    with_digest(packet, path).map_err(|e| SidecarError::Disk(format!("can't set the digest in {}: {e}", path.display())))?;
+    write_durably(path, packet.text().as_bytes())?;
+    Ok(stamp(path).ok_or_else(|| format!("{} is gone after writing it", path.display()))?)
+}
+
+/// Lightroom Classic takes a RAW file's rating from the XMP embedded in it, a Sony camera's
+/// `xmp:Rating` of 0, over a sidecar's, unless the sidecar says which embedded XMP it was written
+/// for: `photoshop:EmbeddedXMPDigest`, the MD5 of that packet, as Lightroom's own sidecars do
+/// (record 0039; PhotoMatch's 0106). Set where the sidecar has none and the RAW file beside it
+/// holds a packet; one already there, Lightroom's or another app's, is kept.
+fn with_digest(packet: &mut Packet, sidecar: &Path) -> Result<(), String> {
+    if packet.get(PHOTOSHOP, "EmbeddedXMPDigest").is_some() {
+        return Ok(());
+    }
+    let Some(xmp) = photo_of(sidecar).and_then(|photo| raw::embedded_xmp(&photo)) else {
+        return Ok(());
+    };
+    packet.set(PHOTOSHOP, "photoshop", "EmbeddedXMPDigest", &Value::Text(digest(&xmp)))
+}
+
+/// The digest Lightroom writes of an embedded XMP packet: its MD5, in 32 capital hex digits, of the
+/// packet byte for byte, as `exiftool -b -xmp` gives it.
+pub fn digest(xmp: &[u8]) -> String {
+    format!("{:032X}", md5::compute(xmp))
+}
+
+/// The RAW file a sidecar is beside: `DSC01234.ARW` for `DSC01234.xmp`, of any RAW extension that
+/// gets a sidecar, in lower or upper case.
+fn photo_of(sidecar: &Path) -> Option<PathBuf> {
+    let (folder, stem) = (sidecar.parent()?, sidecar.file_stem()?);
+    raw::EXTENSIONS.iter().flat_map(|e| [e.to_string(), e.to_ascii_uppercase()]).find_map(|extension| {
+        let mut name = stem.to_os_string();
+        name.push(".");
+        name.push(&extension);
+        let photo = folder.join(name);
+        (photo.is_file() && has_sidecar(&photo)).then_some(photo)
+    })
+}
+
 fn packet_of(path: &Path) -> Result<Option<Packet>, SidecarError> {
     let Some(_) = parse(path)? else { return Ok(None) };
     let text = std::fs::read_to_string(path).map_err(|e| SidecarError::Disk(format!("can't read {}: {e}", path.display())))?;
@@ -1080,5 +1116,73 @@ mod tests {
         std::fs::write(&path, "not XMP").unwrap();
         assert!(matches!(time_fields(&path), Err(SidecarError::Damaged(_))), "text that isn't XMP");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_digest_is_the_md5_in_capital_hex() {
+        assert_eq!(digest(b""), "D41D8CD98F00B204E9800998ECF8427E");
+    }
+
+    /// The samples, where they're found: a rating written beside each RAW file, through a link to
+    /// it, says the digest of its embedded XMP. The ARW's is the one Lightroom Classic 8.2.1 wrote
+    /// for that file on PhotoMatch's owner's PC, 2026-12-08; the others are the MD5 of the packet
+    /// ExifTool 13.55 gives, `exiftool -b -xmp`. A file with no packet gets none.
+    #[cfg(unix)]
+    #[test]
+    fn a_sidecar_written_beside_a_samples_raw_file_says_its_embedded_xmps_digest() {
+        let Some(dir) = std::env::var_os("PHOTO_SAMPLES").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Pictures/photomatch-samples"))) else {
+            return;
+        };
+        if !dir.join("other-makers").exists() {
+            return;
+        }
+        let samples = [
+            ("sony-arw/ILCE-7M3.ARW", Some("4900BC77CB0DBCA80610989F7ACC9AF8")),
+            ("other-makers/Canon-EOS-5D-Mark-IV.CR2", Some("AD0ACF660F79AC49FD004B2DD3BC0461")),
+            ("other-makers/Canon-EOS-R5-Mark-II.CR3", Some("120B7B9CF9D08EF4F483A77E5B485EA7")),
+            ("other-makers/Nikon-Z-6_2.NEF", Some("DFA9EDF34A85A1D0943391AF0C37298C")),
+            ("other-makers/Fujifilm-X-T5.RAF", Some("CE72353428AD002CAFFEEC3EBD6D431C")),
+            ("other-makers/OM-System-OM-1.ORF", Some("ABC14DED2EDF25118D035A587A5783F8")),
+            ("other-makers/Panasonic-DC-GH7.RW2", Some("3D51DF3333E577CFE937A1F886D0BD2D")),
+            ("other-makers/Pentax-K-3-Mark-III.PEF", None),
+        ];
+        let work = folder("digest");
+        let rating = Rating { pick: Pick::Picked, stars: 4, label: Label::Green };
+        for (sample, want) in samples {
+            let original = dir.join(sample);
+            let photo = work.join(original.file_name().unwrap());
+            std::os::unix::fs::symlink(&original, &photo).unwrap();
+            let sidecar = path_for(&photo);
+            write(&sidecar, rating, &[]).unwrap();
+            let packet = Packet::parse(std::fs::read_to_string(&sidecar).unwrap()).unwrap();
+            assert_eq!(packet.get(PHOTOSHOP, "EmbeddedXMPDigest").as_deref(), want, "{sample}");
+            assert_eq!(read(&sidecar).unwrap(), rating, "{sample}");
+        }
+    }
+
+    /// A digest already in a sidecar, Lightroom's or another app's, stays as it is, and a sidecar
+    /// with no RAW file beside it gets none.
+    #[cfg(unix)]
+    #[test]
+    fn a_digest_already_there_is_kept() {
+        let Some(dir) = std::env::var_os("PHOTO_SAMPLES").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Pictures/photomatch-samples"))) else {
+            return;
+        };
+        if !dir.join("sony-arw").exists() {
+            return;
+        }
+        let work = folder("digest-kept");
+        let photo = work.join("ILCE-7M3.ARW");
+        std::os::unix::fs::symlink(dir.join("sony-arw/ILCE-7M3.ARW"), &photo).unwrap();
+        let theirs = LIGHTROOM.replace(r#"xmp:Rating="3""#, "xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\" photoshop:EmbeddedXMPDigest=\"0123456789ABCDEF0123456789ABCDEF\" xmp:Rating=\"3\"");
+        std::fs::write(path_for(&photo), &theirs).unwrap();
+        write(&path_for(&photo), Rating { pick: Pick::Rejected, stars: 1, label: Label::Red }, &[]).unwrap();
+        let packet = Packet::parse(std::fs::read_to_string(path_for(&photo)).unwrap()).unwrap();
+        assert_eq!(packet.get(PHOTOSHOP, "EmbeddedXMPDigest").as_deref(), Some("0123456789ABCDEF0123456789ABCDEF"));
+
+        let alone = work.join("NO-PHOTO.xmp");
+        write(&alone, Rating { pick: Pick::Picked, stars: 2, label: Label::Blue }, &[]).unwrap();
+        let packet = Packet::parse(std::fs::read_to_string(&alone).unwrap()).unwrap();
+        assert_eq!(packet.get(PHOTOSHOP, "EmbeddedXMPDigest"), None);
     }
 }

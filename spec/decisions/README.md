@@ -59,3 +59,4 @@ Don't rewrite a record to change its decision. Write a new record and mark the o
 | [0036](0036-manual-focus-read-from-each-maker-s-focus-mode-and-told-in-place-of-any-point-the-file-keeps.md) | Manual focus, read from each maker's focus mode, and told in place of any point the file keeps | Accepted | 2026-12-06 |
 | [0037](0037-the-camera-s-details-written-in-every-place-each-lies-a-raw-file-s-in-its-sidecar.md) | The camera's details written in every place each lies, a RAW file's in its sidecar | Accepted | 2026-12-06 |
 | [0038](0038-an-iphone-s-files-go-with-its-photo-found-by-apple-s-names-its-edited-render-shown-as-one-with-it.md) | An iPhone's files go with its photo, found by Apple's names; its edited render shown as one with it | Accepted | 2026-12-06 |
+| [0039](0039-a-sidecar-says-the-digest-of-its-raw-file-s-embedded-xmp-as-lightroom-s-do.md) | A sidecar says the digest of its RAW file's embedded XMP, as Lightroom's do | Accepted | 2026-12-09 |
