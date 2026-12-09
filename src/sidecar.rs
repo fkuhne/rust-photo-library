@@ -537,17 +537,23 @@ fn save(path: &Path, packet: &mut Packet) -> Result<Stamp, SidecarError> {
 /// Lightroom Classic takes a RAW file's rating from the XMP embedded in it, a Sony camera's
 /// `xmp:Rating` of 0, over a sidecar's, unless the sidecar says which embedded XMP it was written
 /// for: `photoshop:EmbeddedXMPDigest`, the MD5 of that packet, as Lightroom's own sidecars do
-/// (record 0039; PhotoMatch's 0106). Set where the sidecar has none and the RAW file beside it
-/// holds a packet; one already there, Lightroom's or another app's, is kept.
+/// (record 0039; PhotoMatch's 0106). Set where the sidecar has none and LibRaw opens the RAW file
+/// beside it, as Lightroom would, `digest_of`; one already there, Lightroom's or another app's, is
+/// kept.
 fn with_digest(packet: &mut Packet, sidecar: &Path) -> Result<(), String> {
     if packet.get(PHOTOSHOP, "EmbeddedXMPDigest").is_some() {
         return Ok(());
     }
-    let Some(xmp) = photo_of(sidecar).and_then(|photo| raw::embedded_xmp(&photo)) else {
+    let Some(digest) = photo_of(sidecar).and_then(|photo| digest_of(&photo)) else {
         return Ok(());
     };
-    packet.set(PHOTOSHOP, "photoshop", "EmbeddedXMPDigest", &Value::Text(digest(&xmp)))
+    packet.set(PHOTOSHOP, "photoshop", "EmbeddedXMPDigest", &Value::Text(digest))
 }
+
+/// The digest Lightroom Classic 16.0.1 writes for a RAW file whose embedded XMP it doesn't read: a
+/// file with none, a Pentax PEF's among the samples, and a Fujifilm RAF, whose packet sits in its
+/// preview's JPEG (record 0039).
+pub const NO_EMBEDDED_XMP: &str = "00000000000000000000000000000000";
 
 /// The digest Lightroom writes of an embedded XMP packet: its MD5, in 32 capital hex digits, of the
 /// packet byte for byte, as `exiftool -b -xmp` gives it.
@@ -561,10 +567,14 @@ pub fn digest_in(path: &Path) -> Option<String> {
     packet_of(path).ok().flatten()?.get(PHOTOSHOP, "EmbeddedXMPDigest")
 }
 
-/// The digest a sidecar of `photo`, a RAW file, should hold: that of the XMP embedded in it;
-/// `None` where it holds none.
+/// The digest a sidecar of `photo`, a RAW file, should hold, as Lightroom writes it: that of the XMP
+/// embedded in it, or `NO_EMBEDDED_XMP` where it holds none or is a Fujifilm RAF; `None` where
+/// LibRaw can't open it.
 pub fn digest_of(photo: &Path) -> Option<String> {
-    raw::embedded_xmp(photo).map(|xmp| digest(&xmp))
+    Some(match raw::embedded_xmp(photo)? {
+        Some(xmp) if !raw::is_raf(photo) => digest(&xmp),
+        _ => NO_EMBEDDED_XMP.to_string(),
+    })
 }
 
 /// The RAW file a sidecar is beside: `DSC01234.ARW` for `DSC01234.xmp`, of any RAW extension that
@@ -1136,9 +1146,10 @@ mod tests {
     }
 
     /// The samples, where they're found: a rating written beside each RAW file, through a link to
-    /// it, says the digest of its embedded XMP. The ARW's is the one Lightroom Classic 8.2.1 wrote
-    /// for that file on PhotoMatch's owner's PC, 2026-12-08; the others are the MD5 of the packet
-    /// ExifTool 13.55 gives, `exiftool -b -xmp`. A file with no packet gets none.
+    /// it, says the digest of its embedded XMP, as Lightroom does: each is the one Lightroom
+    /// Classic 16.0.1 wrote for that file on PhotoMatch's planning Mac, 2026-12-09, the ARW's the
+    /// one 8.2.1 wrote too, the MD5 of the packet ExifTool 13.55 gives, `exiftool -b -xmp`; the RAF
+    /// and the PEF get Lightroom's zeros.
     #[cfg(unix)]
     #[test]
     fn a_sidecar_written_beside_a_samples_raw_file_says_its_embedded_xmps_digest() {
@@ -1153,10 +1164,10 @@ mod tests {
             ("other-makers/Canon-EOS-5D-Mark-IV.CR2", Some("AD0ACF660F79AC49FD004B2DD3BC0461")),
             ("other-makers/Canon-EOS-R5-Mark-II.CR3", Some("120B7B9CF9D08EF4F483A77E5B485EA7")),
             ("other-makers/Nikon-Z-6_2.NEF", Some("DFA9EDF34A85A1D0943391AF0C37298C")),
-            ("other-makers/Fujifilm-X-T5.RAF", Some("CE72353428AD002CAFFEEC3EBD6D431C")),
+            ("other-makers/Fujifilm-X-T5.RAF", Some(NO_EMBEDDED_XMP)),
             ("other-makers/OM-System-OM-1.ORF", Some("ABC14DED2EDF25118D035A587A5783F8")),
             ("other-makers/Panasonic-DC-GH7.RW2", Some("3D51DF3333E577CFE937A1F886D0BD2D")),
-            ("other-makers/Pentax-K-3-Mark-III.PEF", None),
+            ("other-makers/Pentax-K-3-Mark-III.PEF", Some(NO_EMBEDDED_XMP)),
         ];
         let work = folder("digest");
         let rating = Rating { pick: Pick::Picked, stars: 4, label: Label::Green };
