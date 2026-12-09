@@ -44,8 +44,8 @@ What was known on 2026-12-06:
 
 ## Assumptions to verify
 
-- [ ] Photos pairs a renamed photo's `.AAE`, its `O` file and its render, `Paris_001.HEIC`, `Paris_001.AAE`, `Paris_O001.AAE` and `Paris_E001.heic`: PhotoMatch's owner, by importing a Portrait renamed by PhotoMatch.
-- [ ] Photos plays a Live Photo whose still and movie were renamed together: the same.
+- [x] Photos pairs a renamed photo's `.AAE`, its `O` file and its render, `Paris_001.HEIC`, `Paris_001.AAE`, `Paris_O001.AAE` and `Paris_E001.heic`: PhotoMatch's owner, 2026-12-09, the iPhone 14 Pro's Portrait renamed `Lisbon_001` by PhotoMatch (its files `Lisbon_001.HEIC`, `Lisbon_E001.heic`, `Lisbon_001.AAE`, `Lisbon_O001.AAE`, each byte for byte its original) and imported into a new library of Photos on the Mac: its depth and focus could be changed. The `.AAE` files name no photo inside them, so the names alone pair them.
+- [x] Photos plays a Live Photo whose still and movie were renamed together: the same, 2026-12-09, `Lisbon_002.HEIC` and `Lisbon_002.MOV`: it played.
 
 ## Sources
 

@@ -319,6 +319,7 @@ Four photos from PhotoMatch's owner's iPhone 14 Pro, for record 0034's second as
 - **Read by macOS's ImageIO,** through Python's Quartz bindings: each photo's pixels decoded at full size, its gain map's data and the Portrait's disparity map byte for byte the originals'; of the property groups, only `{Exif}`'s four times and zones, `{TIFF}`'s Artist, Copyright and ImageDescription, `{GPS}` and `{IPTC}` changed, `{MakerApple}` the same. ImageIO on macOS 14.3 has no ISO gain map type to ask for.
 - **ExifTool:** `-validate` OK before and after; each edit read back as written; the Live Photo's `ContentIdentifier`, the HDR headroom and gain the same.
 - **Not checked here:** Apple's Photos, below; Windows' reader, at PhotoMatch's Windows test.
+- **Renamed by PhotoMatch, then in Photos, 2026-12-09:** the Portrait and the Live Photo below, renamed `Lisbon_{Sequence}` by PhotoMatch's File → Rename… at this library's `1e5f1a0`, became `Lisbon_001.HEIC`, `Lisbon_E001.heic`, `Lisbon_001.AAE`, `Lisbon_O001.AAE`, `Lisbon_002.HEIC` and `Lisbon_002.MOV`, each byte for byte its original. Imported by PhotoMatch's owner into a new library of Photos on the Mac: the Portrait's depth and focus could be changed, and the Live Photo played (record 0038).
 
 ## An iPhone's Portrait and Live Photo in Photos, 2026-12-06
 
