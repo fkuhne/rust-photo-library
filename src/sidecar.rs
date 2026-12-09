@@ -555,6 +555,18 @@ pub fn digest(xmp: &[u8]) -> String {
     format!("{:032X}", md5::compute(xmp))
 }
 
+/// The digest the sidecar at `path` holds, `photoshop:EmbeddedXMPDigest`; `None` where there's
+/// none, or no sidecar, or one that can't be read.
+pub fn digest_in(path: &Path) -> Option<String> {
+    packet_of(path).ok().flatten()?.get(PHOTOSHOP, "EmbeddedXMPDigest")
+}
+
+/// The digest a sidecar of `photo`, a RAW file, should hold: that of the XMP embedded in it;
+/// `None` where it holds none.
+pub fn digest_of(photo: &Path) -> Option<String> {
+    raw::embedded_xmp(photo).map(|xmp| digest(&xmp))
+}
+
 /// The RAW file a sidecar is beside: `DSC01234.ARW` for `DSC01234.xmp`, of any RAW extension that
 /// gets a sidecar, in lower or upper case.
 fn photo_of(sidecar: &Path) -> Option<PathBuf> {
@@ -1156,6 +1168,8 @@ mod tests {
             write(&sidecar, rating, &[]).unwrap();
             let packet = Packet::parse(std::fs::read_to_string(&sidecar).unwrap()).unwrap();
             assert_eq!(packet.get(PHOTOSHOP, "EmbeddedXMPDigest").as_deref(), want, "{sample}");
+            assert_eq!(digest_in(&sidecar).as_deref(), want, "{sample}");
+            assert_eq!(digest_of(&photo).as_deref(), want, "{sample}");
             assert_eq!(read(&sidecar).unwrap(), rating, "{sample}");
         }
     }
