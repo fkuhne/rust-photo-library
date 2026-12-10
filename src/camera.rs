@@ -183,7 +183,8 @@ impl Camera {
 
     /// What's typed, read, or `None` where it isn't a value of this detail: a name, trimmed; an
     /// aperture as `f/2.8`, `F2.8` or `2.8`; a shutter speed as `1/250`, `1/250 s`, `0.5`, `2 s`
-    /// or `30"`; an ISO as `400` or `ISO 400`; a focal length as `50`, `50 mm` or `50.5mm`. A
+    /// or `30"`, a number of one or more only with its unit, as a camera shows 1/200 as `200`
+    /// (PhotoMatch's owner, 2026-12-10, after `200` was saved as 200 seconds); an ISO as `400` or `ISO 400`; a focal length as `50`, `50 mm` or `50.5mm`. A
     /// comma may stand for the decimal point. Values past any camera's are refused: an aperture
     /// outside f/0.5 to f/256, a time outside 1/100,000 s to a day, an ISO outside 1 to 10,000,000,
     /// a focal length outside 0.1 to 10,000 mm.
@@ -203,12 +204,18 @@ impl Camera {
             }
             Camera::Shutter => {
                 let lower = t.to_lowercase();
-                let s = ["seconds", "second", "secs", "sec", "s", "\"", "″"].iter().find_map(|end| lower.strip_suffix(end)).unwrap_or(&lower).trim();
+                let unit = ["seconds", "second", "secs", "sec", "s", "\"", "″"].iter().find_map(|end| lower.strip_suffix(end));
+                let s = unit.unwrap_or(&lower).trim();
                 let seconds = |n: u32, d: u32| (d > 0 && (1e-5..=86_400.0).contains(&(f64::from(n) / f64::from(d)))).then_some(Reading::Ratio(n, d));
                 if let Some((n, d)) = s.split_once('/') {
                     return seconds(n.trim().parse().ok()?, d.trim().parse().ok()?);
                 }
                 let v = decimal(s)?;
+                if unit.is_none() && v >= 1.0 {
+                    // `200` alone is a camera's 1/200 as much as 200 seconds: refused, to be typed
+                    // as `1/200` or `200 s`.
+                    return None;
+                }
                 if v > 0.0 && v < 1.0 && (((1.0 / v) - (1.0 / v).round()).abs() < 0.01 || v < 0.01) {
                     // 0.004 is 1/250, as a camera writes it; 0.003, past hundredths, 1/333.
                     return seconds(1, (1.0 / v).round() as u32);
@@ -343,7 +350,11 @@ mod tests {
         assert_eq!(read(Camera::Shutter, "0.003"), Some(Reading::Ratio(1, 333)));
         assert_eq!(read(Camera::Shutter, "0.6 s"), Some(Reading::Ratio(6, 10)));
         assert_eq!(read(Camera::Shutter, "1/0"), None);
-        assert_eq!(read(Camera::Shutter, "100000"), None);
+        assert_eq!(read(Camera::Shutter, "100000 s"), None);
+        for t in ["200", "2", "1.5", "30"] {
+            assert_eq!(read(Camera::Shutter, t), None, "{t}, a camera's 1/{t} or {t} seconds");
+        }
+        assert_eq!(read(Camera::Shutter, "200 s"), Some(Reading::Ratio(2000, 10)));
         for t in ["400", "ISO 400", "iso400"] {
             assert_eq!(read(Camera::Iso, t), Some(Reading::Whole(400)), "{t}");
         }
