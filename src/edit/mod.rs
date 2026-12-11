@@ -1,6 +1,7 @@
 //! A photo's details written into its file, at the photographer's word (PhotoExif's record 0012,
-//! the library's records 0029 to 0033, PhotoMatch's records 0086 and 0096 to 0100): a JPEG's or a
-//! DNG's; a time shifted, a position set, a title, caption, author or copyright written, a location
+//! the library's records 0029 to 0033, PhotoMatch's records 0086 and 0096 to 0100): a JPEG's, a
+//! DNG's or a HEIC's: a time shifted or set (record 0040), a position set, a title, caption, author
+//! or copyright written, a location
 //! removed, a camera's detail set (record 0037).
 //! Only the details asked change; the image data and every other detail stay byte for byte. A new file is written
 //! beside the photo, checked, then put in its place; the journal keeps what undo needs.
@@ -169,6 +170,109 @@ pub fn shift_time(photo: &Path, minutes: i64, zone: Option<&str>, journal: &Jour
         return Err(fail("has no capture time to move".into()));
     }
     write(photo, &old, d, changes, &XMP_TIMES, journal)
+}
+
+/// The XMP copies of the time taken that Set Time writes, where the packet holds them.
+const XMP_TAKEN: [XmpField; 2] = [(xmp_ns::EXIF, "exif", "DateTimeOriginal", "XMP-exif"), (PHOTOSHOP, "photoshop", "DateCreated", "XMP-photoshop")];
+/// EXIF's fraction of a second of the time taken, which a time set leaves no longer true.
+const SUBSEC_ORIGINAL: (u16, &str) = (0x9291, "SubSecTimeOriginal");
+
+/// Sets a photo's capture time to `at`, `YYYY-MM-DD HH:MM:SS`, whether or not it has one (the
+/// library's record 0040, PhotoMatch's record 0110):
+/// - **the time taken,** in every copy the file holds: EXIF's DateTimeOriginal, made where missing,
+///   with the EXIF block where the file has none; IFD0's, where a TIFF-EP file such as a Leica DNG
+///   keeps one; XMP's `exif:DateTimeOriginal` and `photoshop:DateCreated`, and IPTC's date and time
+///   created, where the file holds them; EXIF's fraction of a second removed, as it was the old
+///   time's;
+/// - **the time digitized only where the file has none,** EXIF's CreateDate, so that a scan keeps
+///   the day it was scanned;
+/// - **with `zone`** (`+05:30`), the zone recorded with the time taken, and with the time digitized
+///   where it's made; without, a zone the file holds stays.
+///
+/// A JPEG, a DNG or a HEIC; `None` where the file has that time already.
+pub fn set_time(photo: &Path, at: &str, zone: Option<&str>, journal: &Journal) -> Result<Option<Written>, Problem> {
+    let fail = |cause: String| not_edited(photo, cause);
+    if crate::sidecar::shift_time(at, 0).as_deref() != Some(at) {
+        return Err(fail(format!("can't be given the time {at:?}, which isn't a date and time")));
+    }
+    if let Some(z) = zone.filter(|z| !time::zone_ok(z)) {
+        return Err(fail(format!("can't be given the time zone {z:?}")));
+    }
+    let (old, mut d) = open(photo)?;
+    let mut changes = Vec::new();
+    let change = |group: &str, name: &str, before: Option<String>, after: Option<String>| Change { group: group.into(), name: name.into(), before, after };
+    let exif_at = format!("{}:{}:{}", &at[0..4], &at[5..7], &at[8..]);
+
+    let packet = d.xmp.as_deref().map(packet_of).transpose().map_err(fail)?;
+    let digitized_in_xmp = packet.as_ref().is_some_and(|p| p.get(xmp_ns::XMP, "CreateDate").is_some() || p.get(xmp_ns::EXIF, "DateTimeDigitized").is_some());
+
+    let block = d.exif_made().map_err(fail)?;
+    let (taken, taken_name, taken_zone, taken_zone_name) = EXIF_TIMES[0];
+    let (digitized, digitized_name, digitized_zone, digitized_zone_name) = EXIF_TIMES[1];
+    let was = block.ascii(Dir::Exif, taken);
+    if was.as_deref() != Some(exif_at.as_str()) {
+        block.set_ascii(Dir::Exif, taken, &exif_at).map_err(fail)?;
+        changes.push(change("ExifIFD", taken_name, was, Some(exif_at.clone())));
+        let fraction = block.ascii(Dir::Exif, SUBSEC_ORIGINAL.0);
+        if block.remove(Dir::Exif, SUBSEC_ORIGINAL.0).map_err(fail)? {
+            changes.push(change("ExifIFD", SUBSEC_ORIGINAL.1, fraction, None));
+        }
+    }
+    if let Some(was) = block.ascii(Dir::Ifd0, taken).filter(|w| *w != exif_at) {
+        block.set_ascii(Dir::Ifd0, taken, &exif_at).map_err(fail)?;
+        changes.push(change("IFD0", taken_name, Some(was), Some(exif_at.clone())));
+    }
+    if let Some(z) = zone {
+        let was = block.ascii(Dir::Exif, taken_zone);
+        if was.as_deref() != Some(z) {
+            block.set_ascii(Dir::Exif, taken_zone, z).map_err(fail)?;
+            changes.push(change("ExifIFD", taken_zone_name, was, Some(z.into())));
+        }
+    }
+    if block.ascii(Dir::Exif, digitized).is_none() && !digitized_in_xmp {
+        block.set_ascii(Dir::Exif, digitized, &exif_at).map_err(fail)?;
+        changes.push(change("ExifIFD", digitized_name, None, Some(exif_at.clone())));
+        if let Some(z) = zone {
+            let was = block.ascii(Dir::Exif, digitized_zone);
+            block.set_ascii(Dir::Exif, digitized_zone, z).map_err(fail)?;
+            changes.push(change("ExifIFD", digitized_zone_name, was, Some(z.into())));
+        }
+    }
+
+    if let (Some(text), Some(mut packet)) = (d.xmp.clone(), packet) {
+        let mut edited = false;
+        for (uri, prefix, name, group) in XMP_TAKEN {
+            let Some(was) = packet.get(uri, name) else { continue };
+            let now = time::xmp_set(&was, at, zone);
+            if now != was {
+                packet.set(uri, prefix, name, &Value::Text(now.clone())).map_err(fail)?;
+                changes.push(change(group, &format!("{prefix}:{name}"), Some(was), Some(now)));
+                edited = true;
+            }
+        }
+        if edited {
+            d.xmp = Some(same_size(&text, packet.text()));
+        }
+    }
+
+    if let Some(sets) = d.iptc.as_mut() {
+        let (date_n, date_name, time_n, time_name) = IPTC_TIMES[0];
+        let (was_date, was_time) = (sets.get(2, date_n), sets.get(2, time_n));
+        if was_date.is_some() || was_time.is_some() {
+            let (date, clock) = time::iptc_set(was_time.as_deref(), at, zone);
+            for (n, name, was, now) in [(date_n, date_name, was_date, date), (time_n, time_name, was_time, clock)] {
+                if was.as_deref() != Some(now.as_str()) {
+                    sets.set(2, n, &now);
+                    changes.push(change("IPTC", name, was, Some(now)));
+                }
+            }
+        }
+    }
+
+    if changes.is_empty() {
+        return Ok(None);
+    }
+    write(photo, &old, d, changes, &XMP_TAKEN, journal).map(Some)
 }
 
 /// GPS's entries a position sets: its version, made 2.3.0.0 where missing, and the latitude and

@@ -55,6 +55,27 @@ pub(crate) fn iptc(date: &str, time: &str, minutes: i64, zone: Option<&str>) -> 
     Some((moved[0..10].replace('-', ""), format!("{}{}", moved[11..19].replace(':', ""), offset)))
 }
 
+/// Whether `zone` is a time zone as the writer takes it: `+05:30`, `-03:00`, `+00:00`.
+pub(crate) fn zone_ok(zone: &str) -> bool {
+    let b = zone.as_bytes();
+    b.len() == 6 && (b[0] == b'+' || b[0] == b'-') && b[3] == b':' && [1, 2, 4, 5].iter().all(|&i| b[i].is_ascii_digit()) && &zone[1..3] <= "14" && &zone[4..6] <= "59"
+}
+
+/// XMP's time for `at`, `YYYY-MM-DD HH:MM:SS`, as Set Time writes it over `was` (the library's
+/// record 0040): to the second, with `zone` where given, else the zone `was` carries, if any.
+pub(crate) fn xmp_set(was: &str, at: &str, zone: Option<&str>) -> String {
+    let own = was.get(16..).and_then(|rest| rest.find(['Z', '+', '-']).map(|i| &rest[i..])).unwrap_or("");
+    format!("{}T{}{}", &at[0..10], &at[11..19], zone.unwrap_or(own))
+}
+
+/// IPTC's date and time for `at`, as Set Time writes them over the time `was`: `YYYYMMDD`, and
+/// `HHMMSS` with `zone` (`+05:30` becomes `+0530`) where given, else the offset `was` carries.
+pub(crate) fn iptc_set(was: Option<&str>, at: &str, zone: Option<&str>) -> (String, String) {
+    let own = was.and_then(|t| t.get(6..)).filter(|o| o.len() == 5 && (o.starts_with('+') || o.starts_with('-')) && o[1..].bytes().all(|c| c.is_ascii_digit())).unwrap_or("");
+    let offset = zone.map(|z| z.replace(':', "")).unwrap_or_else(|| own.to_string());
+    (at[0..10].replace('-', ""), format!("{}{offset}", at[11..19].replace(':', "")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,5 +93,15 @@ mod tests {
         assert_eq!(iptc("20170507", "183433", 90, None), Some(("20170507".into(), "200433".into())));
         assert_eq!(iptc("20170507", "233433+0700", 60, Some("+05:30")), Some(("20170508".into(), "003433+0530".into())));
         assert_eq!(iptc("2017050", "183433", 60, None), None);
+    }
+
+    #[test]
+    fn a_time_set_keeps_the_zone_it_had_unless_given_one() {
+        assert_eq!(xmp_set("2024-10-08T16:09:25.344-07:00", "2021-06-15 09:30:00", None), "2021-06-15T09:30:00-07:00", "its fraction goes");
+        assert_eq!(xmp_set("2017-05-07T18:34Z", "2021-06-15 09:30:00", None), "2021-06-15T09:30:00Z");
+        assert_eq!(xmp_set("2017-05-07", "2021-06-15 09:30:00", Some("+01:00")), "2021-06-15T09:30:00+01:00");
+        assert_eq!(iptc_set(Some("183433+0700"), "2021-06-15 09:30:00", None), ("20210615".into(), "093000+0700".into()));
+        assert_eq!(iptc_set(Some("183433"), "2021-06-15 09:30:00", Some("+05:30")), ("20210615".into(), "093000+0530".into()));
+        assert!(zone_ok("+05:30") && zone_ok("-03:00") && !zone_ok("+5:30") && !zone_ok("+15:00") && !zone_ok("05:30"));
     }
 }

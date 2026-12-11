@@ -17,7 +17,7 @@ It holds what those apps had been copying from one another, in one place, with i
 - **Where a photo was taken,** named offline: its town, region and country, from GeoNames' places, with the feature `places`.
 - **Folder listing,** with a RAW file and the JPEG shot beside it shown as one photo.
 
-About 16,900 lines of Rust, with 198 tests, 5 of them with `places`.
+About 16,900 lines of Rust, with 202 tests, 5 of them with `places`.
 
 ## Building and testing
 

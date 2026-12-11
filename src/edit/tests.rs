@@ -406,6 +406,148 @@ fn a_jpeg_with_no_time_is_left_and_says_so() {
     std::fs::remove_dir_all(work).unwrap();
 }
 
+/// What setting a time may change, as ExifTool names it: what a shift may, and the fraction of a
+/// second of the old time taken.
+fn may_change_set(tag: &str) -> bool {
+    may_change(tag) || tag.ends_with(":SubSecTimeOriginal")
+}
+
+/// The time Set Time's tests give, and how ExifTool reads it.
+const SET_AT: &str = "2021-06-15 09:30:00";
+const SET_READ: &str = "2021:06:15 09:30:00";
+
+/// ExifTool's text for a tag, as `-n` gives a date.
+fn tool_str<'a>(tool: &'a BTreeMap<String, Json>, key: &str) -> Option<&'a str> {
+    tool.get(key).and_then(|v| v.as_str())
+}
+
+/// After Set Time with `+01:00`, as ExifTool reads the file: the time taken in each copy the file
+/// held, the zone with it, and a time digitized the file held kept as it was.
+fn set_reads(before: &BTreeMap<String, Json>, after: &BTreeMap<String, Json>, at: &str) {
+    assert_eq!(tool_str(after, "ExifIFD:DateTimeOriginal"), Some(SET_READ), "{at}");
+    assert_eq!(tool_str(after, "ExifIFD:OffsetTimeOriginal"), Some("+01:00"), "{at}");
+    assert!(!after.contains_key("ExifIFD:SubSecTimeOriginal"), "{at}: the old fraction of a second");
+    if before.contains_key("IFD0:DateTimeOriginal") {
+        assert_eq!(tool_str(after, "IFD0:DateTimeOriginal"), Some(SET_READ), "{at}: IFD0's copy");
+    }
+    match tool_str(before, "ExifIFD:CreateDate") {
+        Some(was) => assert_eq!(tool_str(after, "ExifIFD:CreateDate"), Some(was), "{at}: the time digitized kept"),
+        None if !before.contains_key("XMP-xmp:CreateDate") => assert_eq!(tool_str(after, "ExifIFD:CreateDate"), Some(SET_READ), "{at}: the time digitized made"),
+        None => {}
+    }
+    for key in ["XMP-photoshop:DateCreated", "XMP-exif:DateTimeOriginal"] {
+        if before.contains_key(key) {
+            assert_eq!(tool_str(after, key), Some("2021:06:15 09:30:00+01:00"), "{at}: {key}");
+        }
+    }
+    if before.contains_key("IPTC:DateCreated") {
+        assert_eq!(tool_str(after, "IPTC:DateCreated"), Some("2021:06:15"), "{at}: IPTC's date");
+        assert_eq!(tool_str(after, "IPTC:TimeCreated"), Some("09:30:00+01:00"), "{at}: IPTC's time");
+    }
+}
+
+#[test]
+fn every_sample_jpeg_given_a_time_changes_only_its_times_and_undoes_byte_for_byte() {
+    let Some(dir) = samples() else {
+        eprintln!("no samples: the writer's sample checks skipped");
+        return;
+    };
+    let work = scratch("set");
+    let journal = Journal::open(work.join("journal")).unwrap();
+    let mut set = 0;
+    for sample in jpegs(&dir) {
+        let photo = work.join(sample.file_name().unwrap());
+        std::fs::copy(&sample, &photo).unwrap();
+        let original = std::fs::read(&photo).unwrap();
+        let tool_before = exiftool(&photo);
+        let written = set_time(&photo, SET_AT, Some("+01:00"), &journal).unwrap_or_else(|e| panic!("{}: {e:?}", sample.display())).expect("a time to write");
+        set += 1;
+        let after = std::fs::read(&photo).unwrap();
+        assert_eq!(jpeg::parse(&original).unwrap().tail, jpeg::parse(&after).unwrap().tail, "{}: the image data", sample.display());
+        let read = metadata::read(&photo).unwrap();
+        assert!(read.fields.iter().any(|f| f.group == "ExifIFD" && f.name == "DateTimeOriginal" && f.value.as_str() == Some(SET_READ)), "{}: the library reads it", sample.display());
+        assert!(set_time(&photo, SET_AT, Some("+01:00"), &journal).unwrap().is_none(), "{}: the same time again writes nothing", sample.display());
+        assert_eq!(std::fs::read(&photo).unwrap(), after, "{}: left as it was", sample.display());
+        if let (Some(before), Some(now)) = (tool_before, exiftool(&photo)) {
+            for key in before.keys().chain(now.keys()) {
+                if key.ends_with(":MPImageStart") {
+                    let (was, is) = (before[key].as_u64().unwrap(), now[key].as_u64().unwrap());
+                    if was != 0 {
+                        assert_eq!(&after[is as usize..is as usize + 2], [0xFF, 0xD8], "{}: {key} points at a JPEG", sample.display());
+                    }
+                    continue;
+                }
+                if !may_change_set(key) {
+                    assert_eq!(before.get(key), now.get(key), "{}: ExifTool reads {key} changed", sample.display());
+                }
+            }
+            set_reads(&before, &now, &sample.display().to_string());
+            assert!(!now.contains_key("ExifTool:Warning") || before.contains_key("ExifTool:Warning"), "{}: ExifTool warns {:?}", sample.display(), now.get("ExifTool:Warning"));
+            if before.get("Photoshop:IPTCDigest").is_some_and(|d| Some(d) == before.get("File:CurrentIPTCDigest")) {
+                assert_eq!(now.get("Photoshop:IPTCDigest"), now.get("File:CurrentIPTCDigest"), "{}: the IPTC digest follows", sample.display());
+            }
+        }
+        undo(&photo, &written.ticket, &journal).unwrap();
+        assert_eq!(std::fs::read(&photo).unwrap(), original, "{}: undone byte for byte", sample.display());
+        redo(&photo, &written.ticket, &journal).unwrap();
+        assert_eq!(std::fs::read(&photo).unwrap(), after, "{}: redone", sample.display());
+    }
+    assert!(set >= 8, "{set} given a time");
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+/// A JPEG with no EXIF at all, as a download often is: an EXIF block made, after its JFIF segment,
+/// with the time taken and the time digitized, and nothing else changed.
+#[test]
+fn a_jpeg_with_no_exif_gets_its_time_taken_and_digitized() {
+    let Some(dir) = samples() else { return };
+    let Some(sample) = jpegs(&dir).into_iter().find(|p| p.ends_with("Canon-EOS-400D.jpg")) else { return };
+    let work = scratch("set-bare");
+    let journal = Journal::open(work.join("journal")).unwrap();
+    let photo = work.join("bare.jpg");
+    let stripped = Command::new("exiftool").args(["-q", "-all=", "-o"]).arg(&photo).arg(&sample).status();
+    if !stripped.is_ok_and(|s| s.success()) {
+        eprintln!("no ExifTool: the bare JPEG check skipped");
+        return;
+    }
+    let original = std::fs::read(&photo).unwrap();
+    assert!(jpeg::parse(&original).unwrap().exif().is_none(), "no EXIF to start with");
+    let before = exiftool(&photo).unwrap();
+    let written = set_time(&photo, SET_AT, None, &journal).unwrap().unwrap();
+    let after = jpeg::parse(&std::fs::read(&photo).unwrap()).unwrap();
+    let exif = after.exif().unwrap();
+    assert!(after.segments[..exif].iter().all(|s| s.marker == 0xE0), "after the JFIF segment");
+    let now = exiftool(&photo).unwrap();
+    assert_eq!(tool_str(&now, "ExifIFD:DateTimeOriginal"), Some(SET_READ));
+    assert_eq!(tool_str(&now, "ExifIFD:CreateDate"), Some(SET_READ));
+    assert!(!now.contains_key("ExifIFD:OffsetTimeOriginal"), "no zone asked");
+    for key in before.keys().chain(now.keys()) {
+        if !may_change_set(key) && key != "File:ExifByteOrder" {
+            assert_eq!(before.get(key), now.get(key), "ExifTool reads {key} changed");
+        }
+    }
+    assert!(!now.contains_key("ExifTool:Warning"), "{:?}", now.get("ExifTool:Warning"));
+    undo(&photo, &written.ticket, &journal).unwrap();
+    assert_eq!(std::fs::read(&photo).unwrap(), original);
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+fn a_time_that_isn_t_one_is_refused_and_nothing_written() {
+    let work = scratch("set-refused");
+    let journal = Journal::open(work.join("journal")).unwrap();
+    let photo = work.join("plain.jpg");
+    let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x03, 0x01];
+    bytes.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x02, 0x11, 0xFF, 0xD9]);
+    std::fs::write(&photo, &bytes).unwrap();
+    for (at, zone) in [("2021-02-30 10:00:00", None), ("2021-06-15", None), ("2021-06-15 25:00:00", None), (SET_AT, Some("+5:30"))] {
+        assert!(set_time(&photo, at, zone, &journal).is_err(), "{at} {zone:?}");
+    }
+    assert_eq!(std::fs::read(&photo).unwrap(), bytes);
+    assert_eq!(std::fs::read_dir(work.join("journal")).unwrap().count(), 0, "nothing kept for undo");
+    std::fs::remove_dir_all(work).unwrap();
+}
+
 /// On a Mac, a JPEG written keeps its Finder tag, an extended attribute, and its creation date.
 #[cfg(target_os = "macos")]
 #[test]
@@ -594,8 +736,9 @@ fn every_sample_dng_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() {
         let name = sample.file_name().unwrap().to_string_lossy().to_string();
         let mut states = vec![original.clone()];
         let mut tickets = Vec::new();
-        let edits: [(&str, &dyn Fn() -> Result<Option<Written>, Problem>); 9] = [
+        let edits: [(&str, &dyn Fn() -> Result<Option<Written>, Problem>); 10] = [
             ("shift", &|| shift_time(&photo, 90, Some("+05:30"), &journal).map(Some)),
+            ("set", &|| set_time(&photo, SET_AT, Some("+01:00"), &journal)),
             ("place", &|| set_position(&photo, lisbon, &journal).map(Some)),
             ("title", &|| set_text(&photo, Text::Title, Some("Elétrico 28"), &journal)),
             ("author", &|| set_text(&photo, Text::Author, Some("Ana Gonçalves"), &journal)),
@@ -615,6 +758,7 @@ fn every_sample_dng_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() {
             if let (Some(before), Some(after)) = (before, exiftool(&photo)) {
                 let may = |tag: &str| match edit {
                     "shift" => may_change(tag),
+                    "set" => may_change_set(tag),
                     "place" => may_change_place(tag),
                     "title" => may_change_text(Text::Title, tag, &before),
                     "author" => may_change_text(Text::Author, tag, &before),
@@ -636,6 +780,7 @@ fn every_sample_dng_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() {
                             }
                         }
                     }
+                    "set" => set_reads(&before, &after, &name),
                     "place" => {
                         let (lat, lon) = (signed(&after, "GPS:GPSLatitude", "GPS:GPSLatitudeRef").unwrap(), signed(&after, "GPS:GPSLongitude", "GPS:GPSLongitudeRef").unwrap());
                         assert!((lat - 38.7223).abs() < 1e-6 && (lon + 9.1393).abs() < 1e-6, "{name}: {lat}, {lon}");
@@ -737,8 +882,9 @@ fn every_sample_heic_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() 
         let timed = metadata::read(&photo).is_ok_and(|d| d.fields.iter().any(|f| f.name == "DateTimeOriginal"));
         let mut states = vec![original.clone()];
         let mut tickets = Vec::new();
-        let edits: [(&str, &dyn Fn() -> Result<Option<Written>, Problem>); 9] = [
+        let edits: [(&str, &dyn Fn() -> Result<Option<Written>, Problem>); 10] = [
             ("shift", &|| shift_time(&photo, 90, Some("+05:30"), &journal).map(Some)),
+            ("set", &|| set_time(&photo, SET_AT, Some("+01:00"), &journal)),
             ("place", &|| set_position(&photo, lisbon, &journal).map(Some)),
             ("title", &|| set_text(&photo, Text::Title, Some("Elétrico 28"), &journal)),
             ("author", &|| set_text(&photo, Text::Author, Some("Ana Gonçalves"), &journal)),
@@ -761,6 +907,7 @@ fn every_sample_heic_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() 
                     may_change_heif(tag)
                         || match edit {
                             "shift" => may_change(tag),
+                            "set" => may_change_set(tag),
                             "place" => may_change_place(tag),
                             "title" => may_change_text(Text::Title, tag, &before),
                             "author" => may_change_text(Text::Author, tag, &before),
@@ -776,6 +923,7 @@ fn every_sample_heic_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() 
                 assert!(!after.contains_key("ExifTool:Warning") || before.get("ExifTool:Warning") == after.get("ExifTool:Warning"), "{name}, {edit}: ExifTool warns {:?}", after.get("ExifTool:Warning"));
                 match edit {
                     "shift" => assert_eq!(after.get("ExifIFD:OffsetTimeOriginal").and_then(|v| v.as_str()), Some("+05:30"), "{name}"),
+                    "set" => set_reads(&before, &after, &name),
                     "place" => {
                         let (lat, lon) = (signed(&after, "GPS:GPSLatitude", "GPS:GPSLatitudeRef").unwrap(), signed(&after, "GPS:GPSLongitude", "GPS:GPSLongitudeRef").unwrap());
                         assert!((lat - 38.7223).abs() < 1e-6 && (lon + 9.1393).abs() < 1e-6, "{name}: {lat}, {lon}");

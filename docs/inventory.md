@@ -376,3 +376,16 @@ An iPhone's adjustments, Live Photo movie and edited render going wherever its p
 
 - **The tests:** 195 pass with `places`, `cargo test --release --lib --features places`, in 76 s; 7 new, on files made in the test with the owner's files' names: Apple's letters placed and kept through two renames; a photo's `.AAE` files and a Live Photo's movie found, a RAW file's movie not, a name found in the folder's own case; an edited render listed as one with its original, the render without an `.AAE` as a photo of its own; `files_of` giving a Portrait's four files and a Live Photo's two; a Portrait and a Live Photo renamed, `Paris_001.HEIC`, `Paris_E001.heic`, `Paris_001.AAE`, `Paris_O001.AAE`, `Lisbon.HEIC` and `Lisbon.MOV`, the render paired again by its new name, named back, then moved with Keep Both, `IMG_6742-2.HEIC` and `IMG_6742-2.MOV`, and copied whole; a render's new name another file has, taken, and numbered with the photo's.
 - **Not yet tried:** whether Photos pairs a Portrait and a Live Photo renamed so, record 0038's assumptions, for the owner.
+
+## A capture time set, 2026-12-11
+
+For PhotoMatch's plan step 6.8c ([record 0040](../spec/decisions/0040-a-capture-time-set-the-time-taken-in-every-copy-the-time-digitized-only-where-missing.md)).
+
+- **`edit::set_time`,** beside `shift_time`: the time taken written in every copy, EXIF's DateTimeOriginal made where missing, with the EXIF block; IFD0's, XMP's and IPTC's where the file holds them; SubSecTimeOriginal removed. EXIF's CreateDate only where neither EXIF nor XMP holds a time digitized. A zone into OffsetTimeOriginal, OffsetTimeDigitized where CreateDate is made, and the XMP and IPTC times. Two helpers in `edit/time.rs`, `xmp_set` and `iptc_set`, keep the zone a copy holds where none is given.
+- **The tests,** 202 with `places`, on the planning Mac (MacBook Air, Apple M3, 8 GB, macOS 14.3), with ExifTool 13.55 as a second opinion:
+  - every sample JPEG, 8, given `2021-06-15 09:30:00` at `+01:00`: only its times changed, as ExifTool reads them; its time digitized kept where it had one; XMP's and IPTC's copies where it had them; no warning new; the same time again writes nothing; undone and redone byte for byte;
+  - a JPEG stripped by ExifTool's `-all=`: an EXIF block made after its JFIF segment, with DateTimeOriginal and CreateDate;
+  - a day that doesn't exist, a date alone, hour 25 and a zone of `+5:30` refused, nothing written;
+  - the 12 sample DNGs and the HEICs, and the HEIC copies with no Exif item, given the time in the loops of every edit.
+- **The example,** `cargo run --release --example set_time -- <copies> "2019-10-04 12:00:00"`, on copies of PhotoMatch's owner's Tumblr JPEGs, 81 files and 28 MB, none with EXIF: 81 written in 3,739 ms, about 46 ms a photo; each gained DateTimeOriginal and CreateDate; the journal 635 KB; peak memory 135 MB (`/usr/bin/time -l`). ExifTool's `-validate` gives the same warnings for each before and after: five or six "required" EXIF tags missing, as they were with no EXIF at all.
+
