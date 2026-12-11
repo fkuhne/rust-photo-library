@@ -91,8 +91,9 @@ impl Position {
 
 /// What `PhotoInfo` holds, by version: details cached at an older one are read again, the
 /// thumbnail kept (record 0010). 1: the position; 2: the time's milliseconds, the drive mode and
-/// the camera's serial number (record 0023).
-pub const DETAILS_VERSION: u32 = 2;
+/// the camera's serial number (record 0023); 3: a RAW file's time taken from EXIF's
+/// DateTimeOriginal rather than LibRaw's timestamp (record 0040).
+pub const DETAILS_VERSION: u32 = 3;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

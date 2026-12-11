@@ -111,6 +111,21 @@ fn shot_details(raw: &rsraw::RawImage, info: &mut PhotoInfo) {
     info.serial = if serial.is_empty() { text(&data.shootinginfo.InternalBodySerial) } else { serial };
 }
 
+/// The time the photo was taken, `YYYY-MM-DD HH:MM:SS`: EXIF's DateTimeOriginal where the file
+/// holds a real one, else LibRaw's timestamp. LibRaw reads DateTimeOriginal and the time digitized,
+/// CreateDate, into its one timestamp, the last read winning (`parse_exif`, which reads 0x9003 then
+/// 0x9004), and IFD0's DateTime too: one time in a camera's own file, two once a DNG is given a time
+/// that keeps the time digitized (record 0040). LibRaw's 0 is a photo without its time, as a Leaf
+/// back's, not 1 January 1970 (record 0009).
+fn taken(raw: &rsraw::RawImage, data: &rsraw_sys::libraw_data_t) -> Option<String> {
+    let original = raw.datetime_original().and_then(|t| {
+        let (day, time) = t.split_once(' ')?;
+        let at = format!("{} {time}", day.replace(':', "-"));
+        (crate::sidecar::shift_time(&at, 0).as_deref() == Some(at.as_str())).then_some(at)
+    });
+    original.or_else(|| raw.datetime().filter(|_| data.other.timestamp > 0).map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string()))
+}
+
 /// The orientation LibRaw's `flip` gives, the photo upright once turned so.
 pub(crate) fn orientation(flip: i32) -> Orientation {
     match flip {
@@ -206,8 +221,7 @@ fn read(path: &Path, want: Want, always_develop: bool) -> Result<Photo, Problem>
         make: raw.make().trim().to_string(),
         model: raw.model().trim().to_string(),
         lens: lens.lens_name.trim().to_string(),
-        // LibRaw's 0 is a photo without its time, as a Leaf back's, not 1 January 1970 (record 0009).
-        captured_at: raw.datetime().filter(|_| data.other.timestamp > 0).map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string()),
+        captured_at: taken(&raw, data),
         iso: raw.iso_speed(),
         shutter_seconds: raw.shutter(),
         aperture: raw.aperture(),

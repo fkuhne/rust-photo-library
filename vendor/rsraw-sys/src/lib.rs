@@ -20,11 +20,13 @@ pub use c_api::*;
 pub struct rsraw_shot_details {
     /// EXIF's SubSecTimeOriginal as written, its digits ended by a 0; empty where none.
     pub subsec_original: [libc::c_char; 16],
+    /// EXIF's DateTimeOriginal as written, "YYYY:MM:DD HH:MM:SS" ended by a 0; empty where none.
+    pub datetime_original: [libc::c_char; 20],
 }
 
 impl Default for rsraw_shot_details {
     fn default() -> Self {
-        Self { subsec_original: [0; 16] }
+        Self { subsec_original: [0; 16], datetime_original: [0; 20] }
     }
 }
 

@@ -42,6 +42,15 @@ impl RawImage {
         (!text.is_empty()).then(|| text.to_string())
     }
 
+    /// EXIF's DateTimeOriginal, the time the photo was taken, as written: "YYYY:MM:DD HH:MM:SS".
+    /// `None` where the file has none. LibRaw's own timestamp is the time digitized where a file
+    /// holds both, as it reads that one last. (Added for PhotoMatch.)
+    pub fn datetime_original(&self) -> Option<String> {
+        let text: String = self.details.datetime_original.iter().take_while(|c| **c != 0).map(|c| *c as u8 as char).collect();
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_string())
+    }
+
     /// LibRaw keeps a pointer into `buf` until the image is dropped: the caller keeps `buf`
     /// alive that long. (PhotoMatch: LibRaw's handle is closed if opening fails.)
     pub fn open(buf: &[u8]) -> Result<Self> {

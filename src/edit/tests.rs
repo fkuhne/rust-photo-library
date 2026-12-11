@@ -755,6 +755,13 @@ fn every_sample_dng_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() {
             for &(at, len) in &kept {
                 assert!(now[at..at + len] == original[at..at + len], "{name}, {edit}: the image data at {at}, {len} bytes");
             }
+            // The time set is the time the library reads, as a DNG's grid shows it: LibRaw's own
+            // timestamp is the time digitized, which a time set keeps (record 0040).
+            if edit == "set" {
+                use crate::photo::{PhotoReader, Readers, Want};
+                let read = Readers.read(&photo, Want::Details).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                assert_eq!(read.info.captured_at.as_deref(), Some(SET_AT), "{name}: the time read once set");
+            }
             if let (Some(before), Some(after)) = (before, exiftool(&photo)) {
                 let may = |tag: &str| match edit {
                     "shift" => may_change(tag),

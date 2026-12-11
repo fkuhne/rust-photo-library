@@ -42,10 +42,12 @@ What was known on 2026-12-11:
 
 - **A file with no EXIF gains a small one,** after its JFIF segment in a JPEG.
 - **The sidecar side needs nothing new:** PhotoMatch writes a RAW file's time fields with `sidecar::write_time_fields`.
+- **A RAW file's time is read from EXIF's DateTimeOriginal,** amended on 2026-12-11. LibRaw reads DateTimeOriginal and CreateDate into one timestamp, and CreateDate, read last, wins (`parse_exif`, in `src/metadata/exif_gps.cpp` of LibRaw 0.22.3, lines 199 to 201). So a DNG given a time read as its old one, its time digitized being kept, as PhotoMatch's self-check found on a Leica M10-R and a DJI drone's DNG. The glue that keeps SubSecTimeOriginal (record 0023) keeps DateTimeOriginal too; the details take it where it's a real time, LibRaw's timestamp otherwise. `DETAILS_VERSION` is 3, so that cached details are read again. A camera's own file holds one time in both, and reads as before: every sample, 73 files, the same.
 
 ## Assumptions to verify
 
 - [x] Every sample JPEG, DNG and HEIC given a time changes only its times, as ExifTool reads them, with no warning new, and undoes byte for byte: `every_sample_jpeg_given_a_time_changes_only_its_times_and_undoes_byte_for_byte`, and the DNG and HEIC loops, 2026-12-11.
+- [x] Every sample DNG given a time reads as that time, LibRaw's timestamp aside: the DNG loop, 2026-12-11; and 6 DNG copies by `set_time` then `shot_details` ([`docs/inventory.md`](../../docs/inventory.md#a-capture-time-set-2026-12-11)).
 - [x] A JPEG with no EXIF gets its time taken and digitized: `a_jpeg_with_no_exif_gets_its_time_taken_and_digitized`, and the owner's 81 Tumblr JPEGs, copied, in 3,739 ms, `-validate`'s warnings the same before and after ([`docs/inventory.md`](../../docs/inventory.md#a-capture-time-set-2026-12-11)).
 
 ## Sources
