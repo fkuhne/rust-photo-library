@@ -15,9 +15,10 @@ It holds what those apps had been copying from one another, in one place, with i
   - **the camera's focus point,** decoded from Sony's, Fujifilm's, Olympus's, Canon's, Nikon's and Panasonic's maker notes, Nikon's named points placed by the Focus Points plugin's maps, and whether the photo is in focus there; or that it was focused by hand, from those makers' focus mode and Pentax's.
 - **What tells a burst:** each photo's time to the millisecond, its camera's drive mode, by maker, and its body's serial number, the milliseconds kept by a small C++ callback on LibRaw's own reading of the file.
 - **Where a photo was taken,** named offline: its town, region and country, from GeoNames' places, with the feature `places`.
+- **GPS tracks:** GPX files read, and the position at a photo's time found on them, as ExifTool finds it.
 - **Folder listing,** with a RAW file and the JPEG shot beside it shown as one photo.
 
-About 16,900 lines of Rust, with 202 tests, 5 of them with `places`.
+About 17,900 lines of Rust, with 211 tests, 5 of them with `places`.
 
 ## Building and testing
 
@@ -50,6 +51,7 @@ cargo run --release --example shift_jpeg -- <copies> <seconds> [zone]  # JPEGs',
 cargo run --release --features places --example set_place -- <copies> <town or position>  # JPEGs', DNGs' and HEICs' positions set, timed, and the town search; use copies
 cargo run --release --example set_text -- <copies> <title|caption|author|copyright> [<text>]  # JPEGs', DNGs' and HEICs' texts set, or removed without one, timed; use copies
 cargo run --release --example remove_location -- <copies>  # JPEGs', DNGs' and HEICs' locations removed, the position and the place's name, timed; use copies
+cargo run --release --example read_track -- <gpx>... [--every <seconds>] [--at <time>...]  # GPX files read as one track, timed, and the position at each time
 cargo run --release --example set_camera -- <copies> <make|model|lens|aperture|shutter|iso|focal> [<value>]  # RAW files' sidecars', JPEGs', DNGs' and HEICs' camera details set, or removed without one, timed; use copies
 ```
 

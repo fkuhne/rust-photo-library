@@ -75,6 +75,8 @@ pub mod xmp_text;
 /// The four texts a photographer writes, title, caption, author and copyright, and where each lies
 /// (record 0031).
 pub mod texts;
+/// A GPS track log read from GPX, and a photo's position found on it by its time (record 0042).
+pub mod track;
 /// Thumbnails, details and the large view's images, cached on disk (PhotoMatch's records 0015 and 0034).
 pub mod thumbs;
 /// Photos moved to the Trash with their companion and sidecar, and put back (record 0015).

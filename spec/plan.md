@@ -161,4 +161,8 @@ The work, as small steps in order. Each step names the decision records it depen
 
   Done on 2026-12-12: `sidecar::Seconds`, re-exported as `edit::Seconds`; `sidecar::shift_time` and `edit::shift_time` take it, and every form moves by seconds. 204 tests pass with `places`, 2 new. See the inventory, "A capture time moved by seconds, 2026-12-12".
 
+- [x] 2.38 A GPS track read from GPX, and a position found on it by a moment's time, for PhotoMatch's plan step 6.7b, Place from Track, and its owner's picks of 2026-12-12 ([0042](decisions/0042-a-gps-track-read-from-gpx-and-a-position-found-on-it-by-exiftool-s-rule.md)).
+
+  Done on 2026-12-12: `track::Track`, GPX 1.0 and 1.1 read by quick-xml, each segment in time order; `Track::locate`, by ExifTool's rule and its defaults, 30 minutes either way; `NotRead` for a file that gave no track. An example, `read_track`. 211 tests pass with `places`, 7 new. See the inventory, "A GPS track read from GPX, 2026-12-12".
+
 - [ ] 2.2 PhotoDev on the library: its `library` module, `folder.rs` and `vendor` removed, its `edited` flag set after the library's listing, in PhotoDev's repository, with a record there that supersedes its 0008 for this code. Its tests, self-checks and originals test pass. Flips [0003](decisions/0003-private-now-written-so-it-can-be-opened.md) to Accepted, once every licence is listed.
