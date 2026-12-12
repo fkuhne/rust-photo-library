@@ -393,3 +393,10 @@ For PhotoMatch's plan step 6.8c ([record 0040](../spec/decisions/0040-a-capture-
   - Copies of 6 DNGs, the Leica M10-R and Q2, the Ricoh GR IIIx, the DJI FC4382, the Pixel 7 Pro and the iPhone XS, given `2021-06-15 09:30:00` by `set_time`: 6 written in 1,125 ms; each read as `2021-06-15 09:30:00` by `shot_details`; ExifTool reads each one's CreateDate as it was.
   - The DNG loop now checks the time read once set: 202 tests pass with `places`.
 
+## A capture time moved by seconds, 2026-12-12
+
+For PhotoMatch's plan step 6.9, Match Clocks ([record 0041](../spec/decisions/0041-a-capture-time-moved-by-seconds-its-amount-a-type-of-its-own.md)).
+
+- **`Seconds`,** in `sidecar` and re-exported by `edit`: how far a time moves, `Seconds::from_minutes` for minutes. `sidecar::shift_time` counts in seconds; `edit/time.rs` moves EXIF's, XMP's and IPTC's forms by it; an XMP time without seconds gains them only where the move leaves some.
+- **The tests,** 204 with `places`, on the planning Mac (MacBook Air, Apple M3, 8 GB, macOS 14.3), in 362 s: the sample loops, JPEG, DNG and HEIC, shift by 1 h 30 min 15 s; two new tests move each form by seconds, across midnight, a year and a leap day, and keep a leap second unmoved.
+- **The example,** `cargo run --release --example shift_jpeg -- <copies> 3735 +01:00`, now in seconds, on copies of 8 sample JPEGs from `image-files`, `raw-jpeg-pair`, `other-makers` and `places`, 32.7 MB: 8 written in 759 ms; ExifTool 13.55 reads every DateTimeOriginal 1 h 2 min 15 s later, the iPhone 13's `16:09:25` as `17:11:40`, the zone `+01:00`, IPTC's TimeCreated with it, and no warning.

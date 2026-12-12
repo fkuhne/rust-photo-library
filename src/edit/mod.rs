@@ -32,6 +32,9 @@ use crate::gps;
 use crate::location;
 use crate::photo::{PhotoReader, Position, Readers, Want, has_extension};
 use crate::problem::Problem;
+
+/// How far Shift Time moves a time, in seconds.
+pub use crate::sidecar::Seconds;
 use crate::thumbs::make_thumbnail;
 use crate::xmp_text::{Packet, Value};
 use crate::texts::{self, Text};
@@ -105,11 +108,11 @@ const XMP_TIMES: [XmpField; 4] = [
 /// IPTC's dates and times, moved in pairs: record 2's datasets 55 and 60, 62 and 63.
 const IPTC_TIMES: [(u8, &str, u8, &str); 2] = [(55, "DateCreated", 60, "TimeCreated"), (62, "DigitalCreationDate", 63, "DigitalCreationTime")];
 
-/// Moves a photo's capture time by `minutes`, later or, below zero, earlier, in every copy it holds:
+/// Moves a photo's capture time `by` so many seconds, later or, below zero, earlier, in every copy it holds:
 /// EXIF's, IFD0's too where a TIFF-EP file such as a Leica DNG keeps one, XMP's and IPTC's; with
 /// `zone` (`+05:30`), the time zone recorded too. Each copy moves from its own value, keeping its
 /// own form. A JPEG or a DNG.
-pub fn shift_time(photo: &Path, minutes: i64, zone: Option<&str>, journal: &Journal) -> Result<Written, Problem> {
+pub fn shift_time(photo: &Path, by: Seconds, zone: Option<&str>, journal: &Journal) -> Result<Written, Problem> {
     let fail = |cause: String| not_edited(photo, cause);
     let (old, mut d) = open(photo)?;
     let mut changes = Vec::new();
@@ -120,7 +123,7 @@ pub fn shift_time(photo: &Path, minutes: i64, zone: Option<&str>, journal: &Jour
             let had = block.ascii(Dir::Exif, tag).is_some();
             for (dir, group) in [(Dir::Exif, "ExifIFD"), (Dir::Ifd0, "IFD0")] {
                 let Some(was) = block.ascii(dir, tag) else { continue };
-                let Some(now) = time::exif(&was, minutes) else { continue };
+                let Some(now) = time::exif(&was, by) else { continue };
                 if now != was {
                     block.set_ascii(dir, tag, &now).map_err(fail)?;
                     changes.push(change(group, name, Some(was), &now));
@@ -141,7 +144,7 @@ pub fn shift_time(photo: &Path, minutes: i64, zone: Option<&str>, journal: &Jour
         let mut edited = false;
         for (uri, prefix, name, group) in XMP_TIMES {
             let Some(was) = packet.get(uri, name) else { continue };
-            let Some(now) = time::xmp(&was, minutes, zone) else { continue };
+            let Some(now) = time::xmp(&was, by, zone) else { continue };
             if now != was {
                 packet.set(uri, prefix, name, &Value::Text(now.clone())).map_err(fail)?;
                 changes.push(change(group, &format!("{prefix}:{name}"), Some(was), &now));
@@ -156,7 +159,7 @@ pub fn shift_time(photo: &Path, minutes: i64, zone: Option<&str>, journal: &Jour
     if let Some(sets) = d.iptc.as_mut() {
         for (date_n, date_name, time_n, time_name) in IPTC_TIMES {
             let (Some(date), Some(clock)) = (sets.get(2, date_n), sets.get(2, time_n)) else { continue };
-            let Some((new_date, new_clock)) = time::iptc(&date, &clock, minutes, zone) else { continue };
+            let Some((new_date, new_clock)) = time::iptc(&date, &clock, by, zone) else { continue };
             for (n, name, was, now) in [(date_n, date_name, date, new_date), (time_n, time_name, clock, new_clock)] {
                 if now != was {
                     sets.set(2, n, &now);
@@ -192,7 +195,7 @@ const SUBSEC_ORIGINAL: (u16, &str) = (0x9291, "SubSecTimeOriginal");
 /// A JPEG, a DNG or a HEIC; `None` where the file has that time already.
 pub fn set_time(photo: &Path, at: &str, zone: Option<&str>, journal: &Journal) -> Result<Option<Written>, Problem> {
     let fail = |cause: String| not_edited(photo, cause);
-    if crate::sidecar::shift_time(at, 0).as_deref() != Some(at) {
+    if crate::sidecar::shift_time(at, Seconds(0)).as_deref() != Some(at) {
         return Err(fail(format!("can't be given the time {at:?}, which isn't a date and time")));
     }
     if let Some(z) = zone.filter(|z| !time::zone_ok(z)) {

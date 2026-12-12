@@ -121,7 +121,7 @@ fn taken(raw: &rsraw::RawImage, data: &rsraw_sys::libraw_data_t) -> Option<Strin
     let original = raw.datetime_original().and_then(|t| {
         let (day, time) = t.split_once(' ')?;
         let at = format!("{} {time}", day.replace(':', "-"));
-        (crate::sidecar::shift_time(&at, 0).as_deref() == Some(at.as_str())).then_some(at)
+        (crate::sidecar::shift_time(&at, crate::sidecar::Seconds(0)).as_deref() == Some(at.as_str())).then_some(at)
     });
     original.or_else(|| raw.datetime().filter(|_| data.other.timestamp > 0).map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string()))
 }

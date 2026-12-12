@@ -157,4 +157,8 @@ The work, as small steps in order. Each step names the decision records it depen
 
   Done on 2026-12-11: `edit::set_time`, the time taken in every copy a JPEG, a DNG or a HEIC holds, EXIF's made where missing, the time digitized only where the file has none, a zone where given; `None` where the file has that time already. An example, `set_time`. 202 tests pass with `places`, 4 new, and Set Time in the DNG and HEIC tests. See the inventory, "A capture time set, 2026-12-11". The same day, a RAW file's time read from EXIF's DateTimeOriginal before LibRaw's timestamp, which is the time digitized where a DNG holds both, `DETAILS_VERSION` 3 (record 0040 amended).
 
+- [x] 2.37 A capture time moved by seconds, for PhotoMatch's plan step 6.9, Match Clocks, and its owner's picks of 2026-12-12 ([0041](decisions/0041-a-capture-time-moved-by-seconds-its-amount-a-type-of-its-own.md)).
+
+  Done on 2026-12-12: `sidecar::Seconds`, re-exported as `edit::Seconds`; `sidecar::shift_time` and `edit::shift_time` take it, and every form moves by seconds. 204 tests pass with `places`, 2 new. See the inventory, "A capture time moved by seconds, 2026-12-12".
+
 - [ ] 2.2 PhotoDev on the library: its `library` module, `folder.rs` and `vendor` removed, its `edited` flag set after the library's listing, in PhotoDev's repository, with a record there that supersedes its 0008 for this code. Its tests, self-checks and originals test pass. Flips [0003](decisions/0003-private-now-written-so-it-can-be-opened.md) to Accepted, once every licence is listed.

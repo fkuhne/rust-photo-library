@@ -9,6 +9,9 @@ use crate::camera::Camera;
 use std::path::PathBuf;
 use std::process::Command;
 
+/// The shift the tests make: 1 h 30 min 15 s, so that every form moves by seconds too.
+const SHIFT: Seconds = Seconds(90 * 60 + 15);
+
 fn samples() -> Option<PathBuf> {
     let dir = std::env::var_os("PHOTO_SAMPLES").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Pictures/photomatch-samples")))?;
     dir.is_dir().then_some(dir)
@@ -62,7 +65,7 @@ fn every_sample_jpeg_shifted_changes_only_its_times_and_undoes_byte_for_byte() {
         let was_read = metadata::read(&photo).unwrap();
         let had_time = was_read.fields.iter().any(|f| f.name == "DateTimeOriginal" && f.group == "ExifIFD");
         let tool_before = exiftool(&photo);
-        let result = shift_time(&photo, 90, Some("+05:30"), &journal);
+        let result = shift_time(&photo, SHIFT, Some("+05:30"), &journal);
         let Ok(written) = result else {
             assert!(!had_time, "{}: {:?}", sample.display(), result.err());
             assert_eq!(std::fs::read(&photo).unwrap(), original, "{}: left as it was", sample.display());
@@ -74,7 +77,7 @@ fn every_sample_jpeg_shifted_changes_only_its_times_and_undoes_byte_for_byte() {
         assert_eq!(a.tail, b.tail, "{}: the image data", sample.display());
         let dto = |d: &metadata::Details| d.fields.iter().find(|f| f.group == "ExifIFD" && f.name == "DateTimeOriginal").and_then(|f| f.value.as_str().map(str::to_string));
         let (t0, t1) = (dto(&was_read).unwrap(), dto(&metadata::read(&photo).unwrap()).unwrap());
-        assert_eq!(time::exif(&t0, 90).unwrap(), t1, "{}", sample.display());
+        assert_eq!(time::exif(&t0, SHIFT).unwrap(), t1, "{}", sample.display());
         assert!(written.changes.iter().any(|c| c.name == "OffsetTimeOriginal" && c.after.as_deref() == Some("+05:30")), "{}: the zone", sample.display());
 
         if let (Some(before), Some(now)) = (tool_before, exiftool(&photo)) {
@@ -399,7 +402,7 @@ fn a_jpeg_with_no_time_is_left_and_says_so() {
     let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x03, 0x01];
     bytes.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x02, 0x11, 0xFF, 0xD9]);
     std::fs::write(&photo, &bytes).unwrap();
-    let err = shift_time(&photo, 60, None, &journal).unwrap_err();
+    let err = shift_time(&photo, Seconds::from_minutes(60), None, &journal).unwrap_err();
     assert!(err.to_string().contains("no capture time"), "{err}");
     assert_eq!(std::fs::read(&photo).unwrap(), bytes);
     assert_eq!(std::fs::read_dir(work.join("journal")).unwrap().count(), 0, "nothing kept for undo");
@@ -566,7 +569,7 @@ fn a_written_jpeg_keeps_its_finder_tags_and_creation_date() {
     assert_eq!(unsafe { libc::setxattr(path.as_ptr(), name.as_ptr(), tags.as_ptr().cast(), tags.len(), 0, 0) }, 0);
     let created = std::fs::metadata(&photo).unwrap().created().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1100));
-    shift_time(&photo, 60, None, &journal).unwrap();
+    shift_time(&photo, Seconds::from_minutes(60), None, &journal).unwrap();
     let mut buffer = vec![0u8; 256];
     // SAFETY: as above, into a buffer of its length.
     let read = unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), buffer.as_mut_ptr().cast(), buffer.len(), 0, 0) };
@@ -737,7 +740,7 @@ fn every_sample_dng_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() {
         let mut states = vec![original.clone()];
         let mut tickets = Vec::new();
         let edits: [(&str, &dyn Fn() -> Result<Option<Written>, Problem>); 10] = [
-            ("shift", &|| shift_time(&photo, 90, Some("+05:30"), &journal).map(Some)),
+            ("shift", &|| shift_time(&photo, SHIFT, Some("+05:30"), &journal).map(Some)),
             ("set", &|| set_time(&photo, SET_AT, Some("+01:00"), &journal)),
             ("place", &|| set_position(&photo, lisbon, &journal).map(Some)),
             ("title", &|| set_text(&photo, Text::Title, Some("Elétrico 28"), &journal)),
@@ -783,7 +786,7 @@ fn every_sample_dng_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() {
                         assert_eq!(after.get("ExifIFD:OffsetTimeOriginal").and_then(|v| v.as_str()), Some("+05:30"), "{name}");
                         for key in ["ExifIFD:DateTimeOriginal", "IFD0:DateTimeOriginal"] {
                             if let Some(t) = before.get(key).and_then(|v| v.as_str()) {
-                                assert_eq!(after.get(key).and_then(|v| v.as_str()), time::exif(t, 90).as_deref(), "{name}: {key}");
+                                assert_eq!(after.get(key).and_then(|v| v.as_str()), time::exif(t, SHIFT).as_deref(), "{name}: {key}");
                             }
                         }
                     }
@@ -890,7 +893,7 @@ fn every_sample_heic_takes_each_edit_keeps_its_image_and_undoes_byte_for_byte() 
         let mut states = vec![original.clone()];
         let mut tickets = Vec::new();
         let edits: [(&str, &dyn Fn() -> Result<Option<Written>, Problem>); 10] = [
-            ("shift", &|| shift_time(&photo, 90, Some("+05:30"), &journal).map(Some)),
+            ("shift", &|| shift_time(&photo, SHIFT, Some("+05:30"), &journal).map(Some)),
             ("set", &|| set_time(&photo, SET_AT, Some("+01:00"), &journal)),
             ("place", &|| set_position(&photo, lisbon, &journal).map(Some)),
             ("title", &|| set_text(&photo, Text::Title, Some("Elétrico 28"), &journal)),

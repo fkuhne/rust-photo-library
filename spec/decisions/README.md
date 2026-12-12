@@ -61,3 +61,4 @@ Don't rewrite a record to change its decision. Write a new record and mark the o
 | [0038](0038-an-iphone-s-files-go-with-its-photo-found-by-apple-s-names-its-edited-render-shown-as-one-with-it.md) | An iPhone's files go with its photo, found by Apple's names; its edited render shown as one with it | Accepted | 2026-12-06 |
 | [0039](0039-a-sidecar-says-the-digest-of-its-raw-file-s-embedded-xmp-as-lightroom-s-do.md) | A sidecar says the digest of its RAW file's embedded XMP, as Lightroom's do | Accepted | 2026-12-09 |
 | [0040](0040-a-capture-time-set-the-time-taken-in-every-copy-the-time-digitized-only-where-missing.md) | A capture time set: the time taken in every copy, the time digitized only where missing | Accepted | 2026-12-11 |
+| [0041](0041-a-capture-time-moved-by-seconds-its-amount-a-type-of-its-own.md) | A capture time moved by seconds, its amount a type of its own | Accepted | 2026-12-12 |

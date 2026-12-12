@@ -46,7 +46,7 @@ cargo run --release --example focus_points -- <out> <folder>             # each 
 cargo run --release --example focus -- <out> <folder>                    # focus peaking, drawn
 cargo run --release --example clipping -- <out> <folder>                 # clipping, drawn
 cargo run --release --features places --example place_of -- <folder>    # where each was taken
-cargo run --release --example shift_jpeg -- <copies> <minutes> [zone]  # JPEGs', DNGs' and HEICs' times moved, timed; writes into the files: use copies
+cargo run --release --example shift_jpeg -- <copies> <seconds> [zone]  # JPEGs', DNGs' and HEICs' times moved by seconds, timed; writes into the files: use copies
 cargo run --release --features places --example set_place -- <copies> <town or position>  # JPEGs', DNGs' and HEICs' positions set, timed, and the town search; use copies
 cargo run --release --example set_text -- <copies> <title|caption|author|copyright> [<text>]  # JPEGs', DNGs' and HEICs' texts set, or removed without one, timed; use copies
 cargo run --release --example remove_location -- <copies>  # JPEGs', DNGs' and HEICs' locations removed, the position and the place's name, timed; use copies

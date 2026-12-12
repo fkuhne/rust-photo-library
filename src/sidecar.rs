@@ -616,10 +616,23 @@ pub fn with_time(fields: &TimeFields, time: &str, fraction: Option<&str>, zone: 
     }
 }
 
-/// `time`, `YYYY-MM-DD HH:MM:SS`, moved by `minutes`, later or, below zero, earlier; none if it
-/// isn't such a time. On the calendar alone: no zone's daylight saving comes in, as a camera's
-/// clock knows none.
-pub fn shift_time(time: &str, minutes: i64) -> Option<String> {
+/// How far a capture time moves, in seconds: later, or below zero earlier. A type of its own, so
+/// that minutes are never passed for seconds (Rust's API guidelines, C-NEWTYPE).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Seconds(pub i64);
+
+impl Seconds {
+    /// `minutes` minutes, as Shift Time's hours and minutes give them.
+    pub const fn from_minutes(minutes: i64) -> Self {
+        Seconds(minutes * 60)
+    }
+}
+
+/// `time`, `YYYY-MM-DD HH:MM:SS`, moved `by` so many seconds, later or, below zero, earlier; none
+/// if it isn't such a time. On the calendar alone: no zone's daylight saving comes in, as a
+/// camera's clock knows none. A leap second, `:60`, stays as it is when nothing moves, and counts
+/// as `:59` otherwise.
+pub fn shift_time(time: &str, by: Seconds) -> Option<String> {
     let b = time.as_bytes();
     if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || b[10] != b' ' || b[13] != b':' || b[16] != b':' {
         return None;
@@ -638,8 +651,9 @@ pub fn shift_time(time: &str, minutes: i64) -> Option<String> {
         let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
         era * 146097 + doe - 719468
     };
-    let total = (days_from_civil(y, mo, d) * 1440 + h * 60 + mi) + minutes;
-    let (days, minute_of_day) = (total.div_euclid(1440), total.rem_euclid(1440));
+    let total = (days_from_civil(y, mo, d) * 1440 + h * 60 + mi) * 60 + s.min(59) + by.0;
+    let (days, second_of_day) = (total.div_euclid(86_400), total.rem_euclid(86_400));
+    let second = if s == 60 && by.0 == 0 { 60 } else { second_of_day % 60 };
     let z = days + 719468;
     let era = if z >= 0 { z } else { z - 146096 } / 146097;
     let doe = z - era * 146097;
@@ -649,7 +663,7 @@ pub fn shift_time(time: &str, minutes: i64) -> Option<String> {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
-    Some(format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{s:02}", minute_of_day / 60, minute_of_day % 60))
+    Some(format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{second:02}", second_of_day / 3600, second_of_day / 60 % 60))
 }
 
 /// Photoshop's namespace, for `photoshop:DateCreated`.
@@ -842,12 +856,25 @@ mod tests {
 
     #[test]
     fn a_time_shifts_across_days_months_years_and_leap_days() {
-        assert_eq!(shift_time("2024-10-08 12:09:25", 240).as_deref(), Some("2024-10-08 16:09:25"));
-        assert_eq!(shift_time("2024-12-31 23:30:00", 45).as_deref(), Some("2025-01-01 00:15:00"));
-        assert_eq!(shift_time("2024-03-01 01:00:00", -120).as_deref(), Some("2024-02-29 23:00:00"));
-        assert_eq!(shift_time("2023-03-01 00:00:00", -1).as_deref(), Some("2023-02-28 23:59:00"));
-        assert_eq!(shift_time("2024-10-08 12:09:25", 330).as_deref(), Some("2024-10-08 17:39:25"), "half an hour, as India's zone");
-        assert_eq!(shift_time("2024:10:08 12:09:25", 1), None);
+        let m = Seconds::from_minutes;
+        assert_eq!(shift_time("2024-10-08 12:09:25", m(240)).as_deref(), Some("2024-10-08 16:09:25"));
+        assert_eq!(shift_time("2024-12-31 23:30:00", m(45)).as_deref(), Some("2025-01-01 00:15:00"));
+        assert_eq!(shift_time("2024-03-01 01:00:00", m(-120)).as_deref(), Some("2024-02-29 23:00:00"));
+        assert_eq!(shift_time("2023-03-01 00:00:00", m(-1)).as_deref(), Some("2023-02-28 23:59:00"));
+        assert_eq!(shift_time("2024-10-08 12:09:25", m(330)).as_deref(), Some("2024-10-08 17:39:25"), "half an hour, as India's zone");
+        assert_eq!(shift_time("2024:10:08 12:09:25", m(1)), None);
+    }
+
+    #[test]
+    fn a_time_shifts_by_seconds_too() {
+        assert_eq!(shift_time("2024-10-08 12:09:25", Seconds(75)).as_deref(), Some("2024-10-08 12:10:40"));
+        assert_eq!(shift_time("2024-10-08 12:09:25", Seconds(-26)).as_deref(), Some("2024-10-08 12:08:59"));
+        assert_eq!(shift_time("2024-12-31 23:59:50", Seconds(15)).as_deref(), Some("2025-01-01 00:00:05"), "across a year");
+        assert_eq!(shift_time("2024-03-01 00:00:10", Seconds(-11)).as_deref(), Some("2024-02-29 23:59:59"), "back to a leap day");
+        assert_eq!(shift_time("2024-10-08 12:09:25", Seconds(3735)).as_deref(), Some("2024-10-08 13:11:40"), "1 h 2 min 15 s");
+        assert_eq!(shift_time("2016-12-31 23:59:60", Seconds(0)).as_deref(), Some("2016-12-31 23:59:60"), "a leap second, unmoved");
+        assert_eq!(shift_time("2016-12-31 23:59:60", Seconds(1)).as_deref(), Some("2017-01-01 00:00:00"));
+        assert_eq!(shift_time("2024-02-31 10:00:00", Seconds(0)), Some("2024-03-02 10:00:00".into()), "a day past its month moves on, as callers check");
     }
 
     #[test]
