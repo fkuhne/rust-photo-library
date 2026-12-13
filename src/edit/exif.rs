@@ -12,18 +12,21 @@
 /// The most a block holds in one APP1 segment: 65,533 bytes less "Exif\0\0".
 pub(crate) const MAX_BLOCK: usize = 65_533 - 6;
 
-/// The directories edited: Exif's for a time, GPS's for a place.
+/// The directories edited: Exif's for a time, GPS's for a place, Interop's for a copy's colour
+/// space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
 pub(crate) enum Dir {
     Ifd0,
     Exif,
     Gps,
+    Interop,
 }
 
-/// IFD0's entries pointing to the Exif and GPS directories.
+/// IFD0's entries pointing to the Exif and GPS directories, and the Exif directory's to Interop's.
 const EXIF_POINTER: u16 = 0x8769;
 const GPS_POINTER: u16 = 0x8825;
+const INTEROP_POINTER: u16 = 0xA005;
 const BYTE: u16 = 1;
 const ASCII: u16 = 2;
 const SHORT: u16 = 3;
@@ -126,6 +129,7 @@ impl Block {
             Dir::Ifd0 => ifd0,
             Dir::Exif => self.u32(self.find(ifd0, EXIF_POINTER)? + 8) as usize,
             Dir::Gps => self.u32(self.find(ifd0, GPS_POINTER)? + 8) as usize,
+            Dir::Interop => self.u32(self.find(self.dir_at(Dir::Exif)?, INTEROP_POINTER)? + 8) as usize,
         };
         (at != 0 && self.entries_of(at).is_ok()).then_some(at)
     }
@@ -311,6 +315,7 @@ impl Block {
             Dir::Ifd0 => return Err("would lose its first directory".into()),
             Dir::Exif => EXIF_POINTER,
             Dir::Gps => GPS_POINTER,
+            Dir::Interop => return Err("would lose a directory PhotoMatch doesn't take out".into()),
         };
         let ifd0 = self.ifd0();
         let Some(entry) = self.find(ifd0, pointer) else { return Ok(false) };
@@ -453,23 +458,29 @@ impl Block {
         Ok(at)
     }
 
+    /// What points to a directory: IFD0's entry for Exif's and GPS's, the Exif directory's for
+    /// Interop's, made with its directory where missing.
     fn point_to(&mut self, d: Dir, at: usize) -> Result<(), String> {
-        let pointer = match d {
+        let (parent, pointer) = match d {
             Dir::Ifd0 => {
                 let raw = self.u32_bytes(at as u32);
                 self.put(4, &raw);
                 return Ok(());
             }
-            Dir::Exif => EXIF_POINTER,
-            Dir::Gps => GPS_POINTER,
+            Dir::Exif => (Dir::Ifd0, EXIF_POINTER),
+            Dir::Gps => (Dir::Ifd0, GPS_POINTER),
+            Dir::Interop => (Dir::Exif, INTEROP_POINTER),
         };
-        let ifd0 = self.ifd0();
+        let dir = match self.dir_at(parent) {
+            Some(dir) => dir,
+            None => self.make_dir(parent)?,
+        };
         let raw = self.u32_bytes(at as u32);
-        match self.find(ifd0, pointer) {
+        match self.find(dir, pointer) {
             Some(entry) => self.put(entry + 8, &raw),
             None => {
                 let entry = self.entry(pointer, LONG, 1, raw);
-                self.rewrite(Dir::Ifd0, ifd0, entry)?;
+                self.rewrite(parent, dir, entry)?;
             }
         }
         Ok(())

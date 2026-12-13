@@ -102,6 +102,60 @@ impl Jpeg {
     }
 }
 
+/// Where the first image ends in `tail`, the image data from its start-of-scan marker: just past
+/// its end-of-image marker, as ITU T.81's syntax reads it (B.2), each marker segment between scans
+/// skipped by its length, each scan's entropy-coded data to the first marker that isn't a stuffed
+/// zero or a restart; what follows, a Multi-Picture file's other images or a trailer, isn't the
+/// photo's. Its whole length where the data stops before an end-of-image marker, as a file cut
+/// short does; none where a segment's length reaches past it.
+pub(crate) fn image_end(tail: &[u8]) -> Option<usize> {
+    let mut pos = 0;
+    loop {
+        if pos >= tail.len() {
+            return Some(tail.len());
+        }
+        if tail[pos] != 0xFF {
+            return None;
+        }
+        // Fill bytes before a marker.
+        let mut at = pos + 1;
+        while tail.get(at) == Some(&0xFF) {
+            at += 1;
+        }
+        let Some(&marker) = tail.get(at) else { return Some(tail.len()) };
+        match marker {
+            0xD9 => return Some(at + 1),
+            0x01 | 0xD0..=0xD7 => pos = at + 1,
+            _ => {
+                let Some(&[hi, lo]) = tail.get(at + 1..at + 3) else { return None };
+                let length = usize::from(u16::from_be_bytes([hi, lo]));
+                if length < 2 || at + 1 + length > tail.len() {
+                    return None;
+                }
+                pos = at + 1 + length;
+                if marker == 0xDA {
+                    // The scan's data: to a marker other than a stuffed zero or a restart.
+                    loop {
+                        let Some(ff) = tail[pos..].iter().position(|&b| b == 0xFF) else { return Some(tail.len()) };
+                        let mut next = pos + ff + 1;
+                        while tail.get(next) == Some(&0xFF) {
+                            next += 1;
+                        }
+                        match tail.get(next) {
+                            None => return Some(tail.len()),
+                            Some(0x00 | 0xD0..=0xD7) => pos = next + 1,
+                            Some(_) => {
+                                pos = next - 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// An error if the segments after the Multi-Picture one changed their size, or it changed: the
 /// second image's place is counted from that segment, and would no longer be right. Those before it
 /// move it with the image, and change nothing.
@@ -131,5 +185,19 @@ mod tests {
         assert_eq!(jpeg.head_len(), bytes.len() - jpeg.tail.len());
         assert!(parse(b"\xFF\xD8\xFF\xFF\xE1").is_err(), "a fill byte");
         assert!(parse(b"\x89PNG").is_err());
+    }
+
+    /// The first image's end: past stuffed zeros, restarts, fill bytes and a second scan's tables;
+    /// a second image after it left out; a file cut short kept whole.
+    #[test]
+    fn the_first_image_ends_at_its_end_of_image_marker() {
+        let scan = [&[0xFF, 0xDA, 0x00, 0x04, 0x01, 0x02][..], &[0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56][..]].concat();
+        let tables = [0xFF, 0xC4, 0x00, 0x03, 0x09];
+        let first = [&scan[..], &tables, &scan, &[0x78, 0xFF, 0xFF, 0xD9]].concat();
+        let second = [0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02, 0x99, 0xFF, 0xD9];
+        assert_eq!(image_end(&[&first[..], &second].concat()), Some(first.len()));
+        assert_eq!(image_end(&first), Some(first.len()));
+        assert_eq!(image_end(&scan), Some(scan.len()), "cut short: all of it");
+        assert_eq!(image_end(&[0xFF, 0xDA, 0x00, 0x09, 0x01]), None, "a length past the end");
     }
 }

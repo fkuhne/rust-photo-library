@@ -6,6 +6,7 @@
 //! Only the details asked change; the image data and every other detail stay byte for byte. A new file is written
 //! beside the photo, checked, then put in its place; the journal keeps what undo needs.
 
+mod bare;
 mod camera;
 mod details;
 mod exif;
@@ -17,6 +18,7 @@ mod md5;
 mod replace;
 mod time;
 
+pub use bare::{Kept, Saved, copies_without_details, save_without_details, without_details};
 pub use camera::set_camera;
 pub use journal::Journal;
 
@@ -393,16 +395,25 @@ fn from_ucs2(bytes: &[u8]) -> String {
 /// encoding and the value isn't ASCII. `None` where the file holds the value already everywhere. A
 /// JPEG or a DNG.
 pub fn set_text(photo: &Path, text: Text, value: Option<&str>, journal: &Journal) -> Result<Option<Written>, Problem> {
-    let fail = |cause: String| not_edited(photo, cause);
+    let (old, mut d) = open(photo)?;
+    let changes = put_text(&mut d, text, value).map_err(|cause| not_edited(photo, cause))?;
+    if changes.is_empty() {
+        return Ok(None);
+    }
+    write(photo, &old, d, changes, xmp_of(text), journal).map(Some)
+}
+
+/// `set_text`'s work on a file's details in memory: what changed, none where every copy holds the
+/// value already.
+fn put_text(d: &mut Details, text: Text, value: Option<&str>) -> Result<Vec<Change>, String> {
     let value = texts::cleaned(value);
     let copies = text.copies();
-    let (old, mut d) = open(photo)?;
     let mut changes = Vec::new();
     let change = |group: &str, name: &str, before: Option<String>, after: Option<String>| Change { group: group.into(), name: name.into(), before, after };
 
     // EXIF: its own copy, made where there's none and the text has one; the others where they are.
     if d.exif.is_some() || (value.is_some() && copies.exif.is_some()) {
-        let block = d.exif_made().map_err(fail)?;
+        let block = d.exif_made()?;
         let ascii = [copies.exif.map(|c| (Dir::Ifd0, "IFD0", c, true)), copies.exif3.map(|c| (Dir::Exif, "ExifIFD", c, false))];
         for (dir, group, (tag, name), always) in ascii.into_iter().flatten() {
             let was = block.ascii(dir, tag);
@@ -411,10 +422,10 @@ pub fn set_text(photo: &Path, text: Text, value: Option<&str>, journal: &Journal
             }
             match value {
                 Some(v) if was.as_deref() != Some(v) => {
-                    block.set_ascii(dir, tag, v).map_err(fail)?;
+                    block.set_ascii(dir, tag, v)?;
                     changes.push(change(group, name, was, Some(v.into())));
                 }
-                None if block.remove(dir, tag).map_err(fail)? => {
+                None if block.remove(dir, tag)? => {
                     changes.push(change(group, name, was, None));
                 }
                 _ => {}
@@ -424,8 +435,8 @@ pub fn set_text(photo: &Path, text: Text, value: Option<&str>, journal: &Journal
             if let Some(bytes) = block.bytes_of(Dir::Ifd0, tag) {
                 let was = from_ucs2(&bytes);
                 match value {
-                    Some(v) if was != v => block.set_bytes(Dir::Ifd0, tag, &ucs2(v)).map_err(fail)?,
-                    None => _ = block.remove(Dir::Ifd0, tag).map_err(fail)?,
+                    Some(v) if was != v => block.set_bytes(Dir::Ifd0, tag, &ucs2(v))?,
+                    None => _ = block.remove(Dir::Ifd0, tag)?,
                     _ => {}
                 }
                 if value != Some(was.as_str()) {
@@ -439,7 +450,7 @@ pub fn set_text(photo: &Path, text: Text, value: Option<&str>, journal: &Journal
     if d.xmp.is_some() || value.is_some() {
         let made = d.xmp_made();
         let old_text = d.xmp.clone().unwrap_or_default();
-        let mut packet = packet_of(&old_text).map_err(fail)?;
+        let mut packet = packet_of(&old_text)?;
         let mut edited = false;
         for (k, (uri, prefix, name, group)) in xmp_of(text).iter().enumerate() {
             let was = packet.value(uri, name);
@@ -458,8 +469,8 @@ pub fn set_text(photo: &Path, text: Text, value: Option<&str>, journal: &Journal
                 continue;
             }
             match &now {
-                Some(v) => packet.set(uri, prefix, name, v).map_err(fail)?,
-                None => packet.remove(uri, name).map_err(fail)?,
+                Some(v) => packet.set(uri, prefix, name, v)?,
+                None => packet.remove(uri, name)?,
             }
             changes.push(change(group, &format!("{prefix}:{name}"), was.map(|v| v.text()), now.map(|v| v.text())));
             edited = true;
@@ -506,10 +517,7 @@ pub fn set_text(photo: &Path, text: Text, value: Option<&str>, journal: &Journal
         }
     }
 
-    if changes.is_empty() {
-        return Ok(None);
-    }
-    write(photo, &old, d, changes, xmp_of(text), journal).map(Some)
+    Ok(changes)
 }
 
 /// Removes a photo's location (record 0032, PhotoMatch's record 0099): EXIF's whole GPS directory,

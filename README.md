@@ -16,9 +16,10 @@ It holds what those apps had been copying from one another, in one place, with i
 - **What tells a burst:** each photo's time to the millisecond, its camera's drive mode, by maker, and its body's serial number, the milliseconds kept by a small C++ callback on LibRaw's own reading of the file.
 - **Where a photo was taken,** named offline: its town, region and country, from GeoNames' places, with the feature `places`.
 - **GPS tracks:** GPX files read, and the position at a photo's time found on them, as ExifTool finds it.
+- **Copies without details,** for sharing: a JPEG's or a HEIC's picture byte for byte, with its orientation and colours, and its author and copyright where kept; every other detail, its thumbnails and a gain map left out, each copy checked.
 - **Folder listing,** with a RAW file and the JPEG shot beside it shown as one photo.
 
-About 17,900 lines of Rust, with 211 tests, 5 of them with `places`.
+About 18,600 lines of Rust, with 216 tests, 5 of them with `places`.
 
 ## Building and testing
 
@@ -52,6 +53,7 @@ cargo run --release --features places --example set_place -- <copies> <town or p
 cargo run --release --example set_text -- <copies> <title|caption|author|copyright> [<text>]  # JPEGs', DNGs' and HEICs' texts set, or removed without one, timed; use copies
 cargo run --release --example remove_location -- <copies>  # JPEGs', DNGs' and HEICs' locations removed, the position and the place's name, timed; use copies
 cargo run --release --example read_track -- <gpx>... [--every <seconds>] [--at <time>...]  # GPX files read as one track, timed, and the position at each time
+cargo run --release --example bare_copies -- <out> <folder>... [--author <name>] [--copyright <text>]  # every JPEG and HEIC copied into <out> without its details, timed, with what each keeps
 cargo run --release --example set_camera -- <copies> <make|model|lens|aperture|shutter|iso|focal> [<value>]  # RAW files' sidecars', JPEGs', DNGs' and HEICs' camera details set, or removed without one, timed; use copies
 ```
 

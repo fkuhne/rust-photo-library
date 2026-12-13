@@ -594,6 +594,237 @@ impl Heif {
     }
 }
 
+/// A HEIF file's photo alone, for a copy without its details (PhotoMatch's record 0113): the
+/// primary image and the items it's made of, a grid's tiles by its "dimg" references, each
+/// item's data byte for byte; every item's property, "ipco", kept as it was, so the colour
+/// profile, "colr", and the rotation, "irot" and "imir", with it; "ipma" naming the items kept.
+/// The Exif and XMP items go, a thumbnail, an auxiliary image, a gain map or a depth map, with
+/// whatever "grpl" groups; "meta"'s other boxes but "hdlr", "dinf" and "pitm", and the file's
+/// other boxes but "ftyp". Written anew: "ftyp", "meta", then one "mdat" holding each item kept
+/// in turn, in one extent; "idat"'s items in a new "idat".
+pub(crate) fn bare(b: &[u8]) -> Result<Vec<u8>, String> {
+    let image = Image::of(b)?;
+    let top = boxes(b, 0, b.len())?;
+    let ftyp = top.iter().find(|x| &x.kind == b"ftyp").ok_or("has no \"ftyp\" box")?;
+    let meta = top.iter().find(|x| &x.kind == b"meta").ok_or("has no \"meta\" box")?;
+    let inner = boxes(b, meta.content + 4, meta.end)?;
+    let find = |kind: &[u8; 4]| inner.iter().find(|x| &x.kind == kind).copied();
+    let kept = |id: u32| image.items.iter().any(|(i, _)| *i == id);
+
+    // "iinf": the kept items' "infe" boxes, as they were.
+    let iinf = find(b"iinf").ok_or("has no item information")?;
+    let wide = if b[iinf.content] == 0 { 2 } else { 4 };
+    let infes: Vec<Bx> = boxes(b, iinf.content + 4 + wide, iinf.end)?.into_iter().filter(|x| &x.kind == b"infe" && item_info(&b[x.content..x.end]).is_some_and(|i| kept(i.id))).collect();
+    let mut c = b[iinf.content..iinf.content + 4].to_vec();
+    put(&mut c, infes.len() as u64, wide as u8)?;
+    infes.iter().for_each(|x| c.extend(&b[x.start..x.end]));
+    let iinf_box = boxed(b"iinf", &c);
+
+    // "iref": references between kept items, in "iref"'s own width.
+    let iref_box = match find(b"iref") {
+        Some(iref) => {
+            let wide = if b[iref.content] == 0 { 2 } else { 4 };
+            let mut c = b[iref.content..iref.content + 4].to_vec();
+            for (kind, from, to) in references(b, iref)? {
+                let to: Vec<u32> = to.into_iter().filter(|&t| kept(t)).collect();
+                if !kept(from) || to.is_empty() {
+                    continue;
+                }
+                let mut r = Vec::new();
+                put(&mut r, u64::from(from), wide)?;
+                put(&mut r, to.len() as u64, 2)?;
+                for t in to {
+                    put(&mut r, u64::from(t), wide)?;
+                }
+                c.extend(boxed(&kind, &r));
+            }
+            (c.len() > 4).then(|| boxed(b"iref", &c))
+        }
+        None => None,
+    };
+
+    // "iprp": "ipco" as it was, each "ipma" naming the kept items only.
+    let iprp_box = match find(b"iprp") {
+        Some(iprp) => {
+            let mut c = Vec::new();
+            for x in boxes(b, iprp.content, iprp.end)? {
+                match &x.kind {
+                    b"ipma" => c.extend(associations_kept(b, x, &kept)?),
+                    _ => c.extend(&b[x.start..x.end]),
+                }
+            }
+            boxed(b"iprp", &c)
+        }
+        None => Vec::new(),
+    };
+
+    // The data: in "idat" for an item read from it, else in "mdat"; each item's place set once
+    // "meta"'s length is known.
+    let iloc_box = find(b"iloc").ok_or("has no item locations")?;
+    let old_iloc = Iloc::parse(&b[iloc_box.content..iloc_box.end])?;
+    let in_idat = |id: u32| old_iloc.entries.iter().any(|e| e.id == id && e.method() == 1);
+    let any_idat = image.items.iter().any(|(id, _)| in_idat(*id));
+    let version = if any_idat { old_iloc.version.max(1) } else { old_iloc.version };
+    let mut idat: Vec<u8> = Vec::new();
+    let mut mdat: Vec<u8> = Vec::new();
+    let mut entries = Vec::new();
+    for (id, data) in &image.items {
+        let old = old_iloc.entries.iter().find(|e| e.id == *id).ok_or("has an item with no location")?;
+        let (method_word, offset) = if in_idat(*id) {
+            idat.extend(data);
+            ((old.method_word & !0x0F) | 1, idat.len() - data.len())
+        } else {
+            mdat.extend(data);
+            (old.method_word & !0x0F, mdat.len() - data.len())
+        };
+        entries.push(Location { id: *id, method_word: if version >= 1 { method_word } else { 0 }, data_reference: 0, base: 0, extents: vec![(0, offset as u64, data.len() as u64)] });
+    }
+    let iloc_of = |entries: Vec<Location>| Iloc { version, flags: [0, 0, 0], offset_size: 4, length_size: 4, base_size: 0, sizes_byte: 0, index_size: 0, entries };
+    let meta_of = |iloc: &Iloc| -> Result<Vec<u8>, String> {
+        let mut c = b[meta.content..meta.content + 4].to_vec();
+        for x in &inner {
+            match &x.kind {
+                b"hdlr" | b"dinf" | b"pitm" => c.extend(&b[x.start..x.end]),
+                b"iinf" => c.extend(&iinf_box),
+                b"iref" => c.extend(iref_box.iter().flatten()),
+                b"iprp" => c.extend(&iprp_box),
+                b"iloc" => c.extend(iloc.assemble()?),
+                b"idat" => {}
+                _ => {}
+            }
+        }
+        if !idat.is_empty() {
+            c.extend(boxed(b"idat", &idat));
+        }
+        Ok(boxed(b"meta", &c))
+    };
+    let first = meta_of(&iloc_of(entries.clone()))?;
+    let mdat_start = (ftyp.end - ftyp.start) + first.len() + 8;
+    for e in entries.iter_mut().filter(|e| e.method() == 0) {
+        e.extents[0].1 += mdat_start as u64;
+    }
+    if entries.iter().any(|e| e.extents[0].1 + e.extents[0].2 > u64::from(u32::MAX)) || mdat.len() + 8 > u32::MAX as usize {
+        return Err("is too large for its copy's item list".into());
+    }
+    let meta_box = meta_of(&iloc_of(entries))?;
+    let mut out = b[ftyp.start..ftyp.end].to_vec();
+    out.extend(meta_box);
+    out.extend(((mdat.len() + 8) as u32).to_be_bytes());
+    out.extend(b"mdat");
+    out.extend(mdat);
+    Ok(out)
+}
+
+/// An "ipma" box with only the entries of the items `kept` names, each as it was.
+fn associations_kept(b: &[u8], ipma: Bx, kept: &dyn Fn(u32) -> bool) -> Result<Vec<u8>, String> {
+    let version = *b.get(ipma.content).ok_or_else(layout)?;
+    let wide_props = b.get(ipma.content + 3).ok_or_else(layout)? & 1 == 1;
+    let mut at = ipma.content + 4;
+    let count = number(b, &mut at, 4)?;
+    let mut list: Vec<u8> = Vec::new();
+    let mut kept_count = 0u32;
+    for _ in 0..count {
+        let start = at;
+        let id = number(b, &mut at, if version < 1 { 2 } else { 4 })? as u32;
+        let n = number(b, &mut at, 1)?;
+        at += n as usize * if wide_props { 2 } else { 1 };
+        if at > ipma.end {
+            return Err(layout());
+        }
+        if kept(id) {
+            list.extend(&b[start..at]);
+            kept_count += 1;
+        }
+    }
+    let mut c = b[ipma.content..ipma.content + 4].to_vec();
+    c.extend(kept_count.to_be_bytes());
+    c.extend(list);
+    Ok(boxed(b"ipma", &c))
+}
+
+/// A HEIF file's photo: its primary image's ID, and that image's items, the primary and those it's
+/// made of by "dimg", in that order, each with its data; and its properties, "ipco", as they
+/// are. Two copies are the same photo when these are the same.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Image {
+    pub primary: u32,
+    pub items: Vec<(u32, Vec<u8>)>,
+    pub properties: Vec<u8>,
+}
+
+impl Image {
+    pub(crate) fn of(b: &[u8]) -> Result<Image, String> {
+        let top = boxes(b, 0, b.len())?;
+        if top.iter().any(|x| &x.kind == b"moov") {
+            return Err("is an image sequence, which PhotoMatch doesn't copy without details yet".into());
+        }
+        let meta = *top.iter().find(|x| &x.kind == b"meta").ok_or("has no \"meta\" box")?;
+        if meta.content != meta.start + 8 {
+            return Err(layout());
+        }
+        let inner = boxes(b, meta.content + 4, meta.end)?;
+        let find = |kind: &[u8; 4]| inner.iter().find(|x| &x.kind == kind).copied();
+        let pitm = find(b"pitm").ok_or("has no primary image")?;
+        let mut at = pitm.content + 4;
+        let primary = number(b, &mut at, if b[pitm.content] == 0 { 2 } else { 4 })? as u32;
+        let refs = match find(b"iref") {
+            Some(iref) => references(b, iref)?,
+            None => Vec::new(),
+        };
+        let mut ids = vec![primary];
+        let mut i = 0;
+        while i < ids.len() {
+            let of = ids[i];
+            for (_, _, to) in refs.iter().filter(|(kind, from, _)| kind == b"dimg" && *from == of) {
+                for &t in to {
+                    if !ids.contains(&t) {
+                        ids.push(t);
+                    }
+                }
+            }
+            i += 1;
+        }
+        let iinf = find(b"iinf").ok_or("has no item information")?;
+        let infos: Vec<Info> = boxes(b, iinf.content + if b[iinf.content] == 0 { 6 } else { 8 }, iinf.end)?
+            .iter()
+            .filter(|x| &x.kind == b"infe")
+            .filter_map(|x| item_info(&b[x.content..x.end]))
+            .collect();
+        let iloc_box = find(b"iloc").ok_or("has no item locations")?;
+        let iloc = Iloc::parse(&b[iloc_box.content..iloc_box.end])?;
+        let idat = find(b"idat").map(|x| (x.content, x.end));
+        let mut items = Vec::new();
+        for id in ids {
+            let info = infos.iter().find(|i| i.id == id).ok_or("has an image item with no information")?;
+            if info.protected {
+                return Err("has a protected image, which PhotoMatch doesn't copy".into());
+            }
+            let place = iloc.entries.iter().find(|e| e.id == id).ok_or("has an image item with no location")?;
+            if place.data_reference != 0 {
+                return Err("has an image in another file, which PhotoMatch doesn't copy".into());
+            }
+            let (base, end) = match place.method() {
+                0 => (0, b.len()),
+                1 => idat.ok_or_else(layout)?,
+                _ => return Err("has an image item made of others' data, which PhotoMatch doesn't copy yet".into()),
+            };
+            let mut data = Vec::new();
+            for &(_, offset, length) in &place.extents {
+                let from = base + (place.base + offset) as usize;
+                // A length of nought runs to the end of the data, in ISO/IEC 14496-12's "iloc".
+                let to = if length == 0 { end } else { from + length as usize };
+                data.extend(b.get(from..to).filter(|_| to <= end).ok_or("has an image item past its end")?);
+            }
+            items.push((id, data));
+        }
+        let properties = match find(b"iprp") {
+            Some(iprp) => boxes(b, iprp.content, iprp.end)?.into_iter().find(|x| &x.kind == b"ipco").map(|x| b[x.start..x.end].to_vec()).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        Ok(Image { primary, items, properties })
+    }
+}
+
 /// An Exif item's data split as HEIF has it: the four bytes giving the TIFF header's offset and
 /// what comes before the header, then the TIFF block.
 pub(crate) fn exif_parts(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
@@ -690,6 +921,28 @@ mod tests {
         let again = Heif::parse(&new).unwrap();
         assert_eq!(again.xmp.as_ref().map(|i| (i.id, i.data.clone())), Some((6, xmp)));
         assert_eq!(again.image_items(&new), heif.image_items(&file));
+    }
+
+    /// The photo alone: the primary image and its grid's tiles, each byte for byte; its Exif, its
+    /// XMP, its gain map and the gain map's XMP gone, from the item list and from the file's bytes.
+    #[test]
+    fn the_photo_alone_keeps_its_image_and_tiles_and_nothing_else() {
+        const TILE_ONE: (u32, &[u8; 4], &[u8]) = (6, b"hvc1", b"the first tile's pixels");
+        const TILE_TWO: (u32, &[u8; 4], &[u8]) = (7, b"hvc1", b"the second tile's pixels");
+        let grid: (u32, &[u8; 4], &[u8]) = (1, b"grid", b"\0\0\0\x01\0\x10\0\x08");
+        let refs = [(b"dimg", 1, 6), (b"dimg", 1, 7), (b"cdsc", 2, 1), (b"cdsc", 3, 1), (b"auxl", 4, 1), (b"cdsc", 5, 4)];
+        let file = made(&[grid, EXIF, ITS_XMP, GAIN_MAP, GAIN_MAP_XMP, TILE_ONE, TILE_TWO], &refs);
+        let before = Image::of(&file).unwrap();
+        assert_eq!(before.items.iter().map(|i| i.0).collect::<Vec<_>>(), [1, 6, 7]);
+        let new = bare(&file).unwrap();
+        assert_eq!(Image::of(&new).unwrap(), before, "the same photo");
+        let heif = Heif::parse(&new).unwrap();
+        assert!(heif.exif.is_none() && heif.xmp.is_none());
+        assert_eq!(heif.iloc.entries.iter().map(|e| e.id).collect::<Vec<_>>(), [1, 6, 7]);
+        let found = |needle: &[u8]| new.windows(needle.len()).any(|w| w == needle);
+        assert!(!found(b"Exif") && !found(b"xmpmeta") && !found(b"gain map") && !found(b"auxl") && !found(b"cdsc"));
+        assert!(found(b"first tile") && found(b"dimg"));
+        assert_eq!(bare(&new).unwrap(), new, "nothing more to take out");
     }
 
     /// A file without references: its one XMP packet is the photo's; two are refused, as two

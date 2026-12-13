@@ -52,6 +52,12 @@ pub enum Done {
 }
 
 impl Placed {
+    /// A copy made otherwise, of `photo` as `to`, a copy without details among them (record
+    /// 0043): undone as a copy is, sent to the Trash by `put_back`.
+    pub fn copy_made(photo: &Path, to: &Path) -> Placed {
+        Placed { photo: photo.to_path_buf(), to: to.to_path_buf(), companion: None, files: vec![(photo.to_path_buf(), to.to_path_buf())], done: Done::Copied }
+    }
+
     /// The files placed, at their new places.
     pub fn files(&self) -> Vec<PathBuf> {
         self.files.iter().map(|(_, to)| to.clone()).collect()
