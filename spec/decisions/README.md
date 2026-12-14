@@ -64,3 +64,4 @@ Don't rewrite a record to change its decision. Write a new record and mark the o
 | [0041](0041-a-capture-time-moved-by-seconds-its-amount-a-type-of-its-own.md) | A capture time moved by seconds, its amount a type of its own | Accepted | 2026-12-12 |
 | [0042](0042-a-gps-track-read-from-gpx-and-a-position-found-on-it-by-exiftool-s-rule.md) | A GPS track read from GPX, and a position found on it by ExifTool's rule | Accepted | 2026-12-12 |
 | [0043](0043-a-copy-without-details-the-picture-byte-for-byte-with-only-what-shows-it-as-it-is.md) | A copy without details: the picture byte for byte, with only what shows it as it is | Accepted | 2026-12-12 |
+| [0044](0044-a-time-removed-every-date-of-a-photo-s-making-the-edit-history-and-maker-notes-kept.md) | A time removed: every date of a photo's making, the edit history and maker notes kept | Accepted | 2026-12-14 |

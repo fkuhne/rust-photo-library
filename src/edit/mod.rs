@@ -1,8 +1,8 @@
 //! A photo's details written into its file, at the photographer's word (PhotoExif's record 0012,
 //! the library's records 0029 to 0033, PhotoMatch's records 0086 and 0096 to 0100): a JPEG's, a
-//! DNG's or a HEIC's: a time shifted or set (record 0040), a position set, a title, caption, author
-//! or copyright written, a location
-//! removed, a camera's detail set (record 0037).
+//! DNG's or a HEIC's: a time shifted, set (record 0040) or removed (record 0044), a position set, a
+//! title, caption, author or copyright written, a location removed, a camera's detail set (record
+//! 0037).
 //! Only the details asked change; the image data and every other detail stay byte for byte. A new file is written
 //! beside the photo, checked, then put in its place; the journal keeps what undo needs.
 
@@ -278,6 +278,100 @@ pub fn set_time(photo: &Path, at: &str, zone: Option<&str>, journal: &Journal) -
         return Ok(None);
     }
     write(photo, &old, d, changes, &XMP_TAKEN, journal).map(Some)
+}
+
+/// EXIF's dates of a photo's making, as the reader names them: the time modified, taken and
+/// digitized, their zones and their fractions of a second (ExifTool's EXIF tags). Each is taken out
+/// of IFD0, the Exif directory and IFD1, wherever a file keeps it.
+const EXIF_DATES: [(u16, &str); 9] = [
+    (0x0132, "DateTime"),
+    (0x9003, "DateTimeOriginal"),
+    (0x9004, "DateTimeDigitized"),
+    (0x9010, "OffsetTime"),
+    (0x9011, "OffsetTimeOriginal"),
+    (0x9012, "OffsetTimeDigitized"),
+    (0x9290, "SubSecTime"),
+    (0x9291, "SubSecTimeOriginal"),
+    (0x9292, "SubSecTimeDigitized"),
+];
+/// GPS's date and time stamps, the moment of the position in UTC; the position stays.
+const GPS_DATES: [(u16, &str); 2] = [(0x0007, "GPSTimeStamp"), (0x001D, "GPSDateStamp")];
+/// XMP's dates of a photo's making: the time taken, digitized, modified and its details modified,
+/// the GPS moment, and TIFF's copy of the time modified.
+const XMP_DATES: [XmpField; 8] = [
+    (xmp_ns::EXIF, "exif", "DateTimeOriginal", "XMP-exif"),
+    (xmp_ns::EXIF, "exif", "DateTimeDigitized", "XMP-exif"),
+    (xmp_ns::EXIF, "exif", "GPSTimeStamp", "XMP-exif"),
+    (xmp_ns::XMP, "xmp", "CreateDate", "XMP-xmp"),
+    (xmp_ns::XMP, "xmp", "ModifyDate", "XMP-xmp"),
+    (xmp_ns::XMP, "xmp", "MetadataDate", "XMP-xmp"),
+    (PHOTOSHOP, "photoshop", "DateCreated", "XMP-photoshop"),
+    (xmp_ns::TIFF, "tiff", "DateTime", "XMP-tiff"),
+];
+
+/// Removes every date of a photo's making (the library's record 0044, PhotoMatch's record 0116):
+/// EXIF's time taken, digitized and modified, with their zones and fractions of a second, from
+/// IFD0, the Exif directory and the thumbnail's IFD1; GPS's date and time stamps, its position
+/// kept; XMP's times taken, digitized and modified, its details' date and its GPS moment; IPTC's
+/// date and time created and digital creation date and time. A value removed is zeroed where it
+/// lay. The edit history, an ICC profile's date and the maker notes stay. `None` where the file
+/// holds none of them. A JPEG, a DNG or a HEIC.
+pub fn remove_time(photo: &Path, journal: &Journal) -> Result<Option<Written>, Problem> {
+    let fail = |cause: String| not_edited(photo, cause);
+    let (old, mut d) = open(photo)?;
+    let mut changes = Vec::new();
+    let removed = |group: &str, name: &str, before: Option<String>| Change { group: group.into(), name: name.into(), before, after: None };
+
+    if let Some(block) = d.exif.as_mut() {
+        for (dir, group) in [(Dir::Ifd0, "IFD0"), (Dir::Exif, "ExifIFD"), (Dir::Ifd1, "IFD1")] {
+            for (tag, name) in EXIF_DATES {
+                let was = block.ascii(dir, tag);
+                if block.remove(dir, tag).map_err(fail)? {
+                    changes.push(removed(group, name, was));
+                }
+            }
+        }
+        for (tag, name) in GPS_DATES {
+            let was = block.ascii(Dir::Gps, tag).or_else(|| block.rationals(Dir::Gps, tag).map(|r| numbers(&r.iter().map(ratio).collect::<Vec<_>>())));
+            if block.remove(Dir::Gps, tag).map_err(fail)? {
+                changes.push(removed("GPS", name, was));
+            }
+        }
+    }
+
+    if let Some(text) = d.xmp.clone() {
+        let mut packet = packet_of(&text).map_err(fail)?;
+        let mut edited = false;
+        for (uri, prefix, name, group) in XMP_DATES {
+            let copies = packet.raws(uri, name);
+            if copies.is_empty() {
+                continue;
+            }
+            let was = packet.value(uri, name).map(|v| v.text()).unwrap_or_else(|| copies[0].text.clone());
+            packet.remove(uri, name).map_err(fail)?;
+            changes.push(removed(group, &format!("{prefix}:{name}"), Some(was)));
+            edited = true;
+        }
+        if edited {
+            d.xmp = Some(same_size(&text, packet.text()));
+        }
+    }
+
+    if let Some(sets) = d.iptc.as_mut() {
+        for (date_n, date_name, time_n, time_name) in IPTC_TIMES {
+            for (n, name) in [(date_n, date_name), (time_n, time_name)] {
+                let was = sets.get(2, n);
+                if sets.remove(2, n) {
+                    changes.push(removed("IPTC", name, was));
+                }
+            }
+        }
+    }
+
+    if changes.is_empty() {
+        return Ok(None);
+    }
+    write(photo, &old, d, changes, &XMP_DATES, journal).map(Some)
 }
 
 /// GPS's entries a position sets: its version, made 2.3.0.0 where missing, and the latitude and

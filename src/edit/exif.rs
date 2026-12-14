@@ -13,11 +13,12 @@
 pub(crate) const MAX_BLOCK: usize = 65_533 - 6;
 
 /// The directories edited: Exif's for a time, GPS's for a place, Interop's for a copy's colour
-/// space.
+/// space; IFD1, the thumbnail's, only to take a date out of it, as nothing is ever written there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
 pub(crate) enum Dir {
     Ifd0,
+    Ifd1,
     Exif,
     Gps,
     Interop,
@@ -127,6 +128,7 @@ impl Block {
         let ifd0 = self.ifd0();
         let at = match d {
             Dir::Ifd0 => ifd0,
+            Dir::Ifd1 => self.u32(ifd0 + 2 + self.entries_of(ifd0).ok()? * 12) as usize,
             Dir::Exif => self.u32(self.find(ifd0, EXIF_POINTER)? + 8) as usize,
             Dir::Gps => self.u32(self.find(ifd0, GPS_POINTER)? + 8) as usize,
             Dir::Interop => self.u32(self.find(self.dir_at(Dir::Exif)?, INTEROP_POINTER)? + 8) as usize,
@@ -315,7 +317,7 @@ impl Block {
             Dir::Ifd0 => return Err("would lose its first directory".into()),
             Dir::Exif => EXIF_POINTER,
             Dir::Gps => GPS_POINTER,
-            Dir::Interop => return Err("would lose a directory PhotoMatch doesn't take out".into()),
+            Dir::Ifd1 | Dir::Interop => return Err("would lose a directory PhotoMatch doesn't take out".into()),
         };
         let ifd0 = self.ifd0();
         let Some(entry) = self.find(ifd0, pointer) else { return Ok(false) };
@@ -467,6 +469,7 @@ impl Block {
                 self.put(4, &raw);
                 return Ok(());
             }
+            Dir::Ifd1 => return Err("would have its thumbnail's directory written, which PhotoMatch never does".into()),
             Dir::Exif => (Dir::Ifd0, EXIF_POINTER),
             Dir::Gps => (Dir::Ifd0, GPS_POINTER),
             Dir::Interop => (Dir::Exif, INTEROP_POINTER),

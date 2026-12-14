@@ -52,6 +52,7 @@ cargo run --release --example shift_jpeg -- <copies> <seconds> [zone]  # JPEGs',
 cargo run --release --features places --example set_place -- <copies> <town or position>  # JPEGs', DNGs' and HEICs' positions set, timed, and the town search; use copies
 cargo run --release --example set_text -- <copies> <title|caption|author|copyright> [<text>]  # JPEGs', DNGs' and HEICs' texts set, or removed without one, timed; use copies
 cargo run --release --example remove_location -- <copies>  # JPEGs', DNGs' and HEICs' locations removed, the position and the place's name, timed; use copies
+cargo run --release --example remove_time -- <copies>  # every date of JPEGs', DNGs' and HEICs' making removed, timed; use copies
 cargo run --release --example read_track -- <gpx>... [--every <seconds>] [--at <time>...]  # GPX files read as one track, timed, and the position at each time
 cargo run --release --example bare_copies -- <out> <folder>... [--author <name>] [--copyright <text>]  # every JPEG and HEIC copied into <out> without its details, timed, with what each keeps
 cargo run --release --example set_camera -- <copies> <make|model|lens|aperture|shutter|iso|focal> [<value>]  # RAW files' sidecars', JPEGs', DNGs' and HEICs' camera details set, or removed without one, timed; use copies

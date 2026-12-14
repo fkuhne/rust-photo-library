@@ -168,4 +168,8 @@ The work, as small steps in order. Each step names the decision records it depen
 
   Done on 2026-12-12: `edit::save_without_details`, a JPEG's or a HEIC's picture byte for byte with its orientation, colour profile and colour space, the author and copyright where kept, checked, written to a new file, read back and its details read again; `jpeg::image_end`, a JPEG's first image's end; `heif::bare`, a HEIC's primary image and its tiles alone; `put_text`, `set_text`'s work in memory; the EXIF block's Interop directory. An example, `bare_copies`. See the inventory, "A copy without details, 2026-12-12".
 
+- [x] 2.40 A time removed, for PhotoMatch's plan step 6.8d, Remove Time, and its owner's picks of 2026-12-14 ([0044](decisions/0044-a-time-removed-every-date-of-a-photo-s-making-the-edit-history-and-maker-notes-kept.md)).
+
+  Done on 2026-12-14: `edit::remove_time`, every date of a JPEG's, a DNG's or a HEIC's making, EXIF's with their zones and fractions from IFD0, the Exif directory and IFD1, GPS's stamps, XMP's and IPTC's; the edit history, ICC profiles' dates and maker notes kept. An example, `remove_time`. 218 tests pass with `places`, 2 new, and the time removed in the DNG and HEIC loops. See the inventory, "A time removed, 2026-12-14".
+
 - [ ] 2.2 PhotoDev on the library: its `library` module, `folder.rs` and `vendor` removed, its `edited` flag set after the library's listing, in PhotoDev's repository, with a record there that supersedes its 0008 for this code. Its tests, self-checks and originals test pass. Flips [0003](decisions/0003-private-now-written-so-it-can-be-opened.md) to Accepted, once every licence is listed.
