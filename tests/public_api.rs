@@ -19,7 +19,7 @@ fn the_names_photodev_uses_are_public() {
     let _: fn(&std::path::Path) -> Result<folder::Listing, Problem> = folder::list;
     let _ = |entry: folder::Entry| (entry.path, entry.companion, entry.raw);
     // ratings and sidecars, which PhotoDev will rate with, as PhotoMatch does (record 0008).
-    let _ = (ratings::Ratings::open, ratings::Ratings::get, ratings::Ratings::change, ratings::Ratings::set, ratings::Ratings::sync, ratings::Ratings::flush);
+    let _ = (ratings::Ratings::open, ratings::Ratings::get, ratings::Ratings::change, ratings::Ratings::set, ratings::Ratings::sync, ratings::Ratings::flush, ratings::Ratings::forget);
     let _ = ratings::Rating { pick: ratings::Pick::Picked, stars: 5, label: ratings::Label::Red };
     let _ = (sidecar::read, sidecar::write, sidecar::path_for, sidecar::has_sidecar, sidecar::edits_in_sidecar);
     // rsraw: PhotoDev's own additions, from the library's copy.

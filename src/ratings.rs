@@ -373,6 +373,25 @@ impl Ratings {
         self.relocate(copies, true)
     }
 
+    /// Photos gone for good, as copies an undo sent to the Trash: their ratings and tags dropped,
+    /// saved, so that a file later made at one of their paths, a copy without details say, starts
+    /// with none, and no sidecar is written beside it with theirs (record 0045). Nothing is read
+    /// or written on the disk. If saving fails, nothing changes.
+    pub fn forget(&self, photos: &[PathBuf]) -> Result<(), Problem> {
+        let _io = self.sidecar_io.lock().map_err(|e| e.to_string())?;
+        let mut entries = self.entries.lock().map_err(|e| e.to_string())?;
+        if !photos.iter().any(|p| entries.contains_key(p)) {
+            return Ok(());
+        }
+        let mut next = entries.clone();
+        for photo in photos {
+            next.remove(photo);
+        }
+        self.save(&next)?;
+        *entries = next;
+        Ok(())
+    }
+
     /// Every entry is taken before any is put, so that photos swapping names keep their own
     /// (record 0017); a photo with none leaves its new path with none, rather than an old entry's.
     fn relocate(&self, pairs: &[(PathBuf, PathBuf)], copy: bool) -> Result<(), Problem> {
@@ -709,6 +728,28 @@ mod tests {
         assert_eq!(sidecar::read_with_tags(&sidecar::path_for(&jpeg)).unwrap(), (Rating { pick: Pick::Rejected, stars: 0, label: Label::None }, vec!["Lisbon".to_string()]));
         assert!(!sidecar::path_for(&raw).exists(), "an unrated photo gets none");
         assert_eq!(ratings.sync(&[raw, dng, jpeg]).written, 0, "once");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_undone_is_forgotten_so_a_file_later_made_at_its_path_gets_no_sidecar() {
+        let (dir, ratings, [_, _, jpeg]) = library("forget");
+        let copy = dir.join("IMG1-2.JPG");
+        ratings.change(std::slice::from_ref(&jpeg), picked(3)).unwrap();
+        std::fs::copy(&jpeg, &copy).unwrap();
+        ratings.copied(&[(jpeg.clone(), copy.clone())]).unwrap();
+        ratings.flush(Duration::from_secs(5));
+        // Undone: the copy to the Trash, its entry forgotten; then another file made at its path.
+        std::fs::remove_file(&copy).unwrap();
+        ratings.forget(std::slice::from_ref(&copy)).unwrap();
+        std::fs::write(&copy, b"a copy without details").unwrap();
+        assert_eq!(ratings.sync(std::slice::from_ref(&copy)).written, 0);
+        assert!(!sidecar::path_for(&copy).exists(), "no sidecar with the old copy's rating");
+        assert_eq!(ratings.get(&copy), Rating::default());
+        assert_eq!(ratings.get(&jpeg).stars, 3, "the photo it was made from keeps its own");
+        let reopened = Ratings::open(dir.join("ratings.json"));
+        assert_eq!(reopened.get(&copy), Rating::default(), "saved");
+        ratings.forget(&[dir.join("never rated.jpg")]).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 

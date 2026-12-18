@@ -34,6 +34,9 @@ Every photo the library reads gets a sidecar, written at once on each change of 
   - The Lightroom digest is written only beside those RAW files (record 0039).
 - **Ratings kept before:** a DNG's or an image file's rating already in an app's ratings file is written into its new sidecar at its folder's next `sync`. That's the path a rated RAW file with no sidecar already took, so no separate pass is needed.
 - **Renaming, moving, copying and the Trash** take the sidecar with its photo, `trashing::files_of`. A whole-name sidecar is named after the photo's new name: `IMG_1.JPG.xmp` becomes `Paris_001.JPG.xmp` on a rename and `IMG_1-2.JPG.xmp` for Keep Both (`sidecar::named_whole`).
+- **`Ratings::forget`,** added the same day from PhotoMatch's self-check:
+  - A copy that undo sent to the Trash used to keep its ratings entry. A file made later at its path, such as a copy without details (record 0043), then got a sidecar written with that rating.
+  - It couldn't happen while no JPEG had a sidecar. An app forgets a copy's paths when it undoes the copy, and before it writes a new file there.
 - **The photo's own file** is never written for a rating.
 
 ## Alternatives considered
@@ -64,4 +67,4 @@ Every photo the library reads gets a sidecar, written at once on each change of 
 
 - PhotoDev's record 0056, photodev-dev commit a66c863, and the owner's words there, 2026-12-18.
 - The manuals above, read 2026-12-18 in PhotoMatch's session; Adobe's help page refused with HTTP 403.
-- The tests: `sidecar::tests::every_photo_gets_one_a_raw_file_s_by_its_stem_any_other_by_its_whole_name`, `a_jpeg_s_rating_and_tags_go_into_its_own_sidecar_and_come_back`, `an_upper_case_sidecar_already_there_is_the_one`; `moving::tests::a_jpeg_and_a_dng_go_with_sidecars_named_after_their_whole_names`; `ratings::tests::every_photo_s_rating_reaches_its_sidecar_…` and `a_dng_s_and_a_jpeg_s_ratings_kept_before_they_got_sidecars_are_written_out_at_the_next_sync`; `trashing::tests::a_photo_s_files_are_itself_its_jpeg_and_its_sidecar_and_no_other`.
+- The tests: `sidecar::tests::every_photo_gets_one_a_raw_file_s_by_its_stem_any_other_by_its_whole_name`, `a_jpeg_s_rating_and_tags_go_into_its_own_sidecar_and_come_back`, `an_upper_case_sidecar_already_there_is_the_one`; `moving::tests::a_jpeg_and_a_dng_go_with_sidecars_named_after_their_whole_names`; `ratings::tests::every_photo_s_rating_reaches_its_sidecar_…` and `a_dng_s_and_a_jpeg_s_ratings_kept_before_they_got_sidecars_are_written_out_at_the_next_sync`; `trashing::tests::a_photo_s_files_are_itself_its_jpeg_and_its_sidecar_and_no_other`; `ratings::tests::a_copy_undone_is_forgotten_so_a_file_later_made_at_its_path_gets_no_sidecar`.

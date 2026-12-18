@@ -445,5 +445,7 @@ For the suite's rule of 2026-12-18, PhotoDev's record 0056 and PhotoMatch's reco
   - `path_for`: a RAW file's but a DNG's `DSC01234.xmp`; any other's whole name and `.xmp`; an upper-case `.XMP` already there used.
   - `named_whole`: whether a file is such a sidecar of a photo.
 - **`moving`:** a whole-name sidecar renamed and numbered after its photo's new name: `Paris_001.JPG.xmp`, `IMG_1-2.JPG.xmp`.
-- **`ratings`:** no change of logic. A rating kept before, with no sidecar, is written at the folder's next `sync`, as a rated RAW file's missing sidecar was.
+- **`ratings`:** a rating kept before, with no sidecar, is written at the folder's next `sync`, as a rated RAW file's missing sidecar was.
+  - `Ratings::forget` drops the entries of photos gone for good.
+  - Found by PhotoMatch's self-check: a copy undone kept its 3 stars. A copy without details later saved at its path, `Burst-A1-2.jpg`, then got `Burst-A1-2.jpg.xmp` with them.
 - **The tests,** 222 with `places`, 4 new, on the planning Mac (MacBook Air, Apple M3, 8 GB, macOS 14.3), in 393 s: every photo's sidecar named by the rule, the HEIC and the JPEG of one name kept apart, an upper-case `.XMP` found; a JPEG's rating and tags written and read back, with no Lightroom digest and no details read from it; a JPEG and a DNG renamed, named back, numbered for Keep Both and moved back with their sidecars, a HEIC of the same name and a Lightroom-named `IMG_1.xmp` left; the ratings of a DNG and a JPEG from an older ratings file written out at the first sync, and only once.
