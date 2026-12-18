@@ -172,4 +172,8 @@ The work, as small steps in order. Each step names the decision records it depen
 
   Done on 2026-12-14: `edit::remove_time`, every date of a JPEG's, a DNG's or a HEIC's making, EXIF's with their zones and fractions from IFD0, the Exif directory and IFD1, GPS's stamps, XMP's and IPTC's; the edit history, ICC profiles' dates and maker notes kept. An example, `remove_time`. 218 tests pass with `places`, 2 new, and the time removed in the DNG and HEIC loops. See the inventory, "A time removed, 2026-12-14".
 
+- [x] 2.41 A sidecar for every photo, for the suite's rule of 2026-12-18 (PhotoDev's record 0056, PhotoMatch's 0120) ([0045](decisions/0045-a-sidecar-for-every-photo-a-raw-file-s-named-by-its-stem-any-other-s-by-its-whole-name.md)).
+
+  Done on 2026-12-18: `sidecar::has_sidecar` true for every photo; `sidecar::path_for`, a RAW file's but a DNG's by its stem, any other's by its whole name; `sidecar::edits_in_sidecar`, the old rule, for metadata edits, the Lightroom digest, `position` and `described`; `sidecar::named_whole`, for a rename and Keep Both; ratings kept before written out at a folder's next sync. See the inventory, "A sidecar for every photo, 2026-12-18".
+
 - [ ] 2.2 PhotoDev on the library: its `library` module, `folder.rs` and `vendor` removed, its `edited` flag set after the library's listing, in PhotoDev's repository, with a record there that supersedes its 0008 for this code. Its tests, self-checks and originals test pass. Flips [0003](decisions/0003-private-now-written-so-it-can-be-opened.md) to Accepted, once every licence is listed.

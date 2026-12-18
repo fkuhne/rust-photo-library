@@ -1,7 +1,9 @@
 //! The user's picks, stars and colour labels. They're kept in a file of their own, in the
 //! app's data folder, until the store of plan step 1.3 takes them over; never in the photos
-//! (record 0004). A RAW file's rating also goes into an XMP sidecar beside it, for Lightroom and
-//! Capture One, and comes back from it when another app changed it (record 0014).
+//! (record 0004). Every photo's rating also goes into an XMP sidecar beside it, a RAW file's for
+//! Lightroom and Capture One (PhotoMatch's record 0014), any other's for the other apps of the
+//! suite, darktable and digiKam (record 0045), and comes back from it when another app changed it.
+//! A rating kept here before its photo got a sidecar is written into one at its folder's next sync.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -690,6 +692,26 @@ mod tests {
         (dir.clone(), Ratings::open(dir.join("ratings.json")), photos)
     }
 
+    #[test]
+    fn a_dng_s_and_a_jpeg_s_ratings_kept_before_they_got_sidecars_are_written_out_at_the_next_sync() {
+        let (dir, _, [raw, dng, jpeg]) = library("written-out");
+        // As a ratings file from before record 0045 holds them: a JPEG's and a DNG's with no stamp.
+        let old = serde_json::json!({
+            dng.to_string_lossy(): { "pick": "picked", "stars": 3, "label": "red", "changedMs": 1 },
+            jpeg.to_string_lossy(): { "pick": "rejected", "stars": 0, "label": "none", "changedMs": 1, "tags": ["Lisbon"] },
+        });
+        std::fs::write(dir.join("ratings.json"), old.to_string()).unwrap();
+        let ratings = Ratings::open(dir.join("ratings.json"));
+        let synced = ratings.sync(&[raw.clone(), dng.clone(), jpeg.clone()]);
+        assert_eq!((synced.written, synced.read), (2, 0));
+        assert!(synced.taken.is_empty(), "nothing taken: the ratings were PhotoMatch's own");
+        assert_eq!(sidecar::read(&sidecar::path_for(&dng)).unwrap(), Rating { pick: Pick::Picked, stars: 3, label: Label::Red });
+        assert_eq!(sidecar::read_with_tags(&sidecar::path_for(&jpeg)).unwrap(), (Rating { pick: Pick::Rejected, stars: 0, label: Label::None }, vec!["Lisbon".to_string()]));
+        assert!(!sidecar::path_for(&raw).exists(), "an unrated photo gets none");
+        assert_eq!(ratings.sync(&[raw, dng, jpeg]).written, 0, "once");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn picked(stars: u8) -> RatingChange {
         RatingChange { pick: Some(Pick::Picked), stars: Some(stars), ..Default::default() }
     }
@@ -783,14 +805,17 @@ mod tests {
     }
 
     #[test]
-    fn a_raw_files_rating_reaches_its_sidecar_but_not_a_dngs_or_a_jpegs() {
+    fn every_photo_s_rating_reaches_its_sidecar_a_raw_file_s_by_its_stem_a_dng_s_and_a_jpeg_s_by_their_whole_names() {
         let (dir, ratings, [raw, dng, jpeg]) = library("sidecar-write");
         ratings.change(&[raw.clone(), dng.clone(), jpeg.clone()], picked(4)).unwrap();
         ratings.flush(Duration::from_secs(5));
 
-        assert_eq!(sidecar::read(&dir.join("DSC1.xmp")).unwrap(), Rating { pick: Pick::Picked, stars: 4, label: Label::None });
-        assert!(!dir.join("L1.xmp").exists() && !dir.join("IMG1.xmp").exists());
-        assert_eq!(ratings.sidecar_counts().0, 1);
+        let four = Rating { pick: Pick::Picked, stars: 4, label: Label::None };
+        assert_eq!(sidecar::read(&dir.join("DSC1.xmp")).unwrap(), four);
+        assert_eq!(sidecar::read(&dng.with_extension("DNG.xmp")).unwrap(), four, "{}", dng.display());
+        assert_eq!(sidecar::read(&sidecar::path_for(&jpeg)).unwrap(), four);
+        assert!(!dir.join("L1.xmp").exists() && !dir.join("IMG1.xmp").exists(), "none named as a RAW file's beside a DNG or a JPEG");
+        assert_eq!(ratings.sidecar_counts().0, 3);
         assert!(ratings.sync(&[raw, dng, jpeg]).taken.is_empty(), "in step with the sidecar it wrote");
         std::fs::remove_dir_all(dir).unwrap();
     }

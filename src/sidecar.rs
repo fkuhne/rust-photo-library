@@ -1,7 +1,10 @@
-//! XMP sidecars beside RAW files, as Lightroom Classic and Capture One read them (record 0014).
+//! XMP sidecars beside photos: a RAW file's as Lightroom Classic and Capture One read them
+//! (PhotoMatch's record 0014), and every other photo's as darktable and digiKam name them (record
+//! 0045), so that each app of the suite finds a photo's pick, stars, label and tags beside it.
 //!
-//! Only the pick, the stars and the label are ours. Everything else a sidecar holds, such as
-//! Lightroom's edits, is kept as it is. A sidecar PhotoMatch can't read is never written over.
+//! Only the pick, the stars, the label and the keywords are ours. Everything else a sidecar holds,
+//! such as Lightroom's edits, is kept as it is. A sidecar PhotoMatch can't read is never written
+//! over.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -15,7 +18,7 @@ use crate::camera::{put, xmp_number, Camera, Reading};
 use crate::texts::Text;
 
 use crate::files::write_durably;
-use crate::photo::{has_extension, Position};
+use crate::photo::{self, has_extension, Position};
 use crate::ratings::{tag_from, tidy, Label, Pick, Rating};
 use crate::raw;
 
@@ -25,17 +28,47 @@ const XMP_DM: &str = "http://ns.adobe.com/xmp/1.0/DynamicMedia/";
 /// Our labels as Lightroom's and Capture One's sidecars name them.
 const LABELS: [(Label, &str); 4] = [(Label::Red, "Red"), (Label::Yellow, "Yellow"), (Label::Green, "Green"), (Label::Blue, "Blue")];
 
-/// Whether a photo gets a sidecar: a RAW file, but not a DNG, whose sidecar Lightroom would let
-/// override the edits inside it. An image file gets none: Lightroom ignores a JPEG's sidecar.
+/// Whether a photo gets a sidecar for its pick, stars, label and tags: every photo the library
+/// reads, a RAW file or not (record 0045), so that the apps of the suite behave the same for each.
 pub fn has_sidecar(photo: &Path) -> bool {
+    photo::is_supported(photo)
+}
+
+/// Whether the sidecar of `photo` is named as Lightroom Classic and Capture One name a RAW file's,
+/// `DSC01234.xmp`, and holds its metadata edits too, which an app shows over the file's own
+/// (records 0027 and 0045; PhotoMatch's record 0088): a RAW file, but not a DNG. A DNG's or an
+/// image file's edits go into the file, and its sidecar holds only its rating and tags.
+pub fn edits_in_sidecar(photo: &Path) -> bool {
     raw::is_raw(photo) && !has_extension(photo, &["dng"])
 }
 
-/// The sidecar of `photo`: `DSC01234.xmp` beside `DSC01234.ARW`, or an existing `DSC01234.XMP`.
+/// The sidecar of `photo` (record 0045). A RAW file but a DNG: `DSC01234.xmp` beside
+/// `DSC01234.ARW`, or an existing `DSC01234.XMP`, shared with the JPEG shot beside it. Any other
+/// photo, a DNG among them: its whole name and `.xmp`, `IMG_1.JPG.xmp` beside `IMG_1.JPG`, or an
+/// existing `IMG_1.JPG.XMP`, as darktable 5.8 and digiKam 9.3.0 name it, so that `IMG_1.JPG` and
+/// `IMG_1.HEIC` never share one, and Lightroom never takes one over the edits inside a DNG.
 pub fn path_for(photo: &Path) -> PathBuf {
-    let path = photo.with_extension("xmp");
-    let upper = photo.with_extension("XMP");
+    let (path, upper) = if edits_in_sidecar(photo) {
+        (photo.with_extension("xmp"), photo.with_extension("XMP"))
+    } else {
+        let whole = |extension: &str| {
+            let mut name = photo.as_os_str().to_os_string();
+            name.push(".");
+            name.push(extension);
+            PathBuf::from(name)
+        };
+        (whole("xmp"), whole("XMP"))
+    };
     if !path.exists() && upper.exists() { upper } else { path }
+}
+
+/// Whether `file` is a sidecar named after the whole name of `photo`, `IMG_1.JPG.xmp` beside
+/// `IMG_1.JPG`, which a rename or a number given to the photo names after its new name.
+pub fn named_whole(file: &Path, photo: &Path) -> bool {
+    !edits_in_sidecar(photo)
+        && file.parent() == photo.parent()
+        && file.file_stem().is_some_and(|stem| Some(stem) == photo.file_name())
+        && has_extension(file, &["xmp"])
 }
 
 /// A sidecar's modification time and size, to tell whether someone else changed it.
@@ -79,10 +112,11 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
 
 /// The position set in the sidecar of `photo`, as Lightroom Classic's Map module sets one:
 /// `exif:GPSLatitude` and `exif:GPSLongitude`, as `DDD,MM,SSk` or `DDD,MM.mmk` (record 0010).
-/// None when the photo gets no sidecar, or it isn't there, or holds no position. Read fresh each
-/// time, as another app may set it.
+/// None when the photo's sidecar holds no edits, as a DNG's or an image file's, whose place is in
+/// the file (record 0045), or it isn't there, or holds no position. Read fresh each time, as
+/// another app may set it.
 pub fn position(photo: &Path) -> Option<Position> {
-    if !has_sidecar(photo) {
+    if !edits_in_sidecar(photo) {
         return None;
     }
     let meta = parse(&path_for(photo)).ok()??;
@@ -218,10 +252,11 @@ pub struct Described {
     pub focal_length: Option<f64>,
 }
 
-/// What the sidecar of `photo` says of it; `None` when it gets none, or none is there, or it can't
-/// be read. Read fresh each time, as another app may set it.
+/// What the sidecar of `photo` says of it; `None` when its sidecar holds no edits, as a DNG's or an
+/// image file's, whose details are in the file (record 0045), or none is there, or it can't be
+/// read. Read fresh each time, as another app may set it.
 pub fn described(photo: &Path) -> Option<Described> {
-    if !has_sidecar(photo) {
+    if !edits_in_sidecar(photo) {
         return None;
     }
     let meta = parse(&path_for(photo)).ok()??;
@@ -586,7 +621,7 @@ fn photo_of(sidecar: &Path) -> Option<PathBuf> {
         name.push(".");
         name.push(&extension);
         let photo = folder.join(name);
-        (photo.is_file() && has_sidecar(&photo)).then_some(photo)
+        (photo.is_file() && edits_in_sidecar(&photo)).then_some(photo)
     })
 }
 
@@ -903,13 +938,53 @@ mod tests {
     }
 
     #[test]
-    fn raw_files_get_one_but_not_dngs_or_image_files() {
-        assert!(has_sidecar(Path::new("/a/DSC01234.ARW")));
-        assert!(has_sidecar(Path::new("/a/IMG_1.cr3")));
-        assert!(!has_sidecar(Path::new("/a/L1000.DNG")));
-        assert!(!has_sidecar(Path::new("/a/DSC01234.JPG")));
-        assert!(!has_sidecar(Path::new("/a/IMG_1.HEIC")));
+    fn every_photo_gets_one_a_raw_file_s_by_its_stem_any_other_by_its_whole_name() {
+        for photo in ["DSC01234.ARW", "IMG_1.cr3", "L1000.DNG", "DSC01234.JPG", "IMG_1.HEIC", "a.png", "b.tif"] {
+            assert!(has_sidecar(&Path::new("/a").join(photo)), "{photo}");
+        }
+        assert!(!has_sidecar(Path::new("/a/IMG_1.MOV")), "a Live Photo's movie is no photo");
+        assert!(!has_sidecar(Path::new("/a/IMG_1.xmp")));
+        assert!(edits_in_sidecar(Path::new("/a/DSC01234.ARW")) && edits_in_sidecar(Path::new("/a/IMG_1.cr3")));
+        for photo in ["L1000.DNG", "DSC01234.JPG", "IMG_1.HEIC"] {
+            assert!(!edits_in_sidecar(&Path::new("/a").join(photo)), "{photo}'s edits go into the file");
+        }
         assert_eq!(path_for(Path::new("/nowhere/DSC01234.ARW")), Path::new("/nowhere/DSC01234.xmp"));
+        assert_eq!(path_for(Path::new("/nowhere/L1000.DNG")), Path::new("/nowhere/L1000.DNG.xmp"));
+        assert_eq!(path_for(Path::new("/nowhere/IMG_1.JPG")), Path::new("/nowhere/IMG_1.JPG.xmp"));
+        assert_eq!(path_for(Path::new("/nowhere/IMG_1.heic")), Path::new("/nowhere/IMG_1.heic.xmp"), "IMG_1.JPG's and IMG_1.heic's apart");
+        assert!(named_whole(Path::new("/a/IMG_1.JPG.xmp"), Path::new("/a/IMG_1.JPG")));
+        assert!(named_whole(Path::new("/a/IMG_1.JPG.XMP"), Path::new("/a/IMG_1.JPG")));
+        assert!(!named_whole(Path::new("/a/DSC1.xmp"), Path::new("/a/DSC1.ARW")), "a RAW file's is named by its stem");
+        assert!(!named_whole(Path::new("/b/IMG_1.JPG.xmp"), Path::new("/a/IMG_1.JPG")), "in another folder");
+    }
+
+    #[test]
+    fn an_upper_case_sidecar_already_there_is_the_one() {
+        let dir = folder("upper");
+        let (jpeg, raw) = (dir.join("IMG_2.JPG"), dir.join("DSC2.ARW"));
+        assert_eq!(path_for(&jpeg), dir.join("IMG_2.JPG.xmp"));
+        std::fs::write(dir.join("IMG_2.JPG.XMP"), "").unwrap();
+        std::fs::write(dir.join("DSC2.XMP"), "").unwrap();
+        // On a drive that ignores case, as a Mac's, the lower-case name opens the same file.
+        assert!(path_for(&jpeg).is_file() && path_for(&raw).is_file());
+        assert!(path_for(&jpeg).to_string_lossy().eq_ignore_ascii_case(&dir.join("IMG_2.JPG.XMP").to_string_lossy()));
+    }
+
+    #[test]
+    fn a_jpeg_s_rating_and_tags_go_into_its_own_sidecar_and_come_back() {
+        let dir = folder("jpeg");
+        let (jpeg, heic, raw) = (dir.join("IMG_3.JPG"), dir.join("IMG_3.HEIC"), dir.join("IMG_3.ARW"));
+        let picked = Rating { pick: Pick::Picked, stars: 4, label: Label::Green };
+        let rejected = Rating { pick: Pick::Rejected, stars: 1, label: Label::None };
+        write(&path_for(&jpeg), picked, &["Places > Lisbon".to_string()]).unwrap();
+        write(&path_for(&heic), rejected, &[]).unwrap();
+        assert_eq!(read_with_tags(&path_for(&jpeg)).unwrap(), (picked, vec!["Places > Lisbon".to_string()]));
+        assert_eq!(read(&path_for(&heic)).unwrap(), rejected, "the HEIC of the same name keeps its own");
+        assert!(!path_for(&raw).exists(), "and a RAW file of that name has none yet");
+        let text = std::fs::read_to_string(path_for(&jpeg)).unwrap();
+        assert!(!text.contains("EmbeddedXMPDigest"), "no Lightroom digest beside a JPEG: {text}");
+        assert_eq!(position(&jpeg), None);
+        assert_eq!(described(&jpeg), None, "a JPEG's details are in the file");
     }
 
     #[test]

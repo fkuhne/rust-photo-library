@@ -31,14 +31,14 @@ fn main() {
     let value = (!typed.trim().is_empty()).then(|| camera.read(&typed).unwrap_or_else(|| panic!("“{typed}” isn't a {} this reads", camera.name())));
     let journal_dir = folder.join(".journal");
     let journal = Journal::open(journal_dir.clone()).unwrap();
-    let mut photos: Vec<PathBuf> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.path()).filter(|p| edit::writes_into(p) || sidecar::has_sidecar(p)).collect();
+    let mut photos: Vec<PathBuf> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.path()).filter(|p| edit::writes_into(p) || sidecar::edits_in_sidecar(p)).collect();
     photos.sort();
     let (mut done, mut bytes) = (0, 0u64);
     let started = Instant::now();
     for photo in &photos {
         let one = Instant::now();
         let name = photo.file_name().unwrap().to_string_lossy();
-        if sidecar::has_sidecar(photo) {
+        if sidecar::edits_in_sidecar(photo) {
             let path = sidecar::path_for(photo);
             let result = sidecar::camera_fields(&path, camera).and_then(|before| {
                 let after = sidecar::with_camera(&before, value);

@@ -21,7 +21,7 @@ fn the_names_photodev_uses_are_public() {
     // ratings and sidecars, which PhotoDev will rate with, as PhotoMatch does (record 0008).
     let _ = (ratings::Ratings::open, ratings::Ratings::get, ratings::Ratings::change, ratings::Ratings::set, ratings::Ratings::sync, ratings::Ratings::flush);
     let _ = ratings::Rating { pick: ratings::Pick::Picked, stars: 5, label: ratings::Label::Red };
-    let _ = (sidecar::read, sidecar::write, sidecar::path_for, sidecar::has_sidecar);
+    let _ = (sidecar::read, sidecar::write, sidecar::path_for, sidecar::has_sidecar, sidecar::edits_in_sidecar);
     // rsraw: PhotoDev's own additions, from the library's copy.
     let _ = (rsraw::RawImage::set_output_color, rsraw::RawImage::set_demosaic, rsraw::RawImage::dcraw_process);
     let _ = (rsraw::RawImage::decoder, rsraw::RawImage::libraw_version, rsraw::RawImage::write_tiff);

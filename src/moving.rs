@@ -16,6 +16,7 @@ use serde::Serialize;
 
 use crate::apple;
 use crate::problem::Problem;
+use crate::sidecar;
 use crate::trashing::{self, Trashed};
 
 /// Whether a photo's files are moved, or copied and left where they are.
@@ -78,6 +79,8 @@ pub fn names_in(photo: &Path, companion: Option<&Path>, into: &Path, number: Opt
         .map(|file| {
             let name = match number {
                 None => file.file_name().unwrap_or_default().to_os_string(),
+                // `IMG_1.JPG.xmp` after the photo's own: `IMG_1-2.JPG.xmp` (record 0045).
+                Some(n) if sidecar::named_whole(&file, photo) => with_extension_of(numbered(photo, n), &file),
                 Some(n) => numbered(&file, n),
             };
             let to = into.join(name);
@@ -175,6 +178,13 @@ pub fn put_back(placed: &Placed) -> Result<(), Problem> {
     }
 }
 
+/// `name` with the extension of `file` after it: a whole-name sidecar's name from its photo's.
+fn with_extension_of(mut name: std::ffi::OsString, file: &Path) -> std::ffi::OsString {
+    name.push(".");
+    name.push(file.extension().unwrap_or_default());
+    name
+}
+
 /// A file's name with `-number` after its stem: `DSC0001-2.ARW`.
 fn numbered(file: &Path, number: u32) -> std::ffi::OsString {
     let stem = file.file_stem().unwrap_or_default().to_string_lossy();
@@ -198,17 +208,21 @@ impl Renaming {
     /// extension, in its own folder: `DSC0001.ARW`, `.JPG` and `.xmp` as `Paris_001.ARW`, `.JPG`
     /// and `.xmp`; an iPhone's edited render and its original's adjustments with Apple's letter
     /// kept, `IMG_E6594.heic` and `IMG_O6594.AAE` as `Paris_E001.heic` and `Paris_O001.AAE`
-    /// (record 0038).
+    /// (record 0038); a sidecar named after the photo's whole name after its new one,
+    /// `IMG_1.JPG.xmp` as `Paris_001.JPG.xmp` (record 0045).
     pub fn to_stem(photo: &Path, companion: Option<&Path>, stem: &str) -> Self {
         let from = photo.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let named = |file: &Path| {
+            let stem = apple::renamed(&file.file_stem().unwrap_or_default().to_string_lossy(), &from, stem);
+            match file.extension() {
+                Some(ext) => format!("{stem}.{}", ext.to_string_lossy()),
+                None => stem,
+            }
+        };
         let files = trashing::files_of(photo, companion)
             .into_iter()
             .map(|file| {
-                let stem = apple::renamed(&file.file_stem().unwrap_or_default().to_string_lossy(), &from, stem);
-                let name = match file.extension() {
-                    Some(ext) => format!("{stem}.{}", ext.to_string_lossy()),
-                    None => stem,
-                };
+                let name = if sidecar::named_whole(&file, photo) { with_extension_of(named(photo).into(), &file) } else { named(&file).into() };
                 let to = file.with_file_name(name);
                 (file, to)
             })
@@ -772,6 +786,42 @@ mod tests {
             result.unwrap();
         });
         assert_eq!(names(&dir), ["DSC0001.ARW", "DSC0001.JPG", "DSC0001.xmp"], "named back");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_jpeg_and_a_dng_go_with_sidecars_named_after_their_whole_names() {
+        let dir = folder("whole");
+        for name in ["IMG_1.JPG", "IMG_1.JPG.xmp", "L1.DNG", "L1.DNG.xmp"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        let (jpeg, dng) = (dir.join("IMG_1.JPG"), dir.join("L1.DNG"));
+        let mut placed = Vec::new();
+        rename(&[Renaming::to_stem(&jpeg, None, "Paris_001"), Renaming::to_stem(&dng, None, "Paris_002")], &mut |_, result| placed.push(result.unwrap()));
+        assert_eq!(names(&dir), ["Paris_001.JPG", "Paris_001.JPG.xmp", "Paris_002.DNG", "Paris_002.DNG.xmp"]);
+        assert_eq!(std::fs::read_to_string(dir.join("Paris_001.JPG.xmp")).unwrap(), "IMG_1.JPG.xmp");
+        rename(&placed.iter().map(Renaming::back).collect::<Vec<_>>(), &mut |_, result| {
+            result.unwrap();
+        });
+        assert_eq!(names(&dir), ["IMG_1.JPG", "IMG_1.JPG.xmp", "L1.DNG", "L1.DNG.xmp"], "named back");
+        std::fs::write(dir.join("Paris_003.JPG.xmp"), "a sidecar alone").unwrap();
+        assert_eq!(taken(&[Renaming::to_stem(&jpeg, None, "Paris_003")]), [true], "a whole-name sidecar alone would be taken for the photo's");
+
+        // A HEIC of the same name, and a sidecar named as a RAW file's, stay when the JPEG moves.
+        for name in ["IMG_1.HEIC", "IMG_1.HEIC.xmp", "IMG_1.xmp"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+
+        let into = dir.join("Day 2");
+        std::fs::create_dir(&into).unwrap();
+        std::fs::write(into.join("IMG_1.JPG"), "another").unwrap();
+        assert!(clashes(&jpeg, None, &into));
+        assert_eq!(free_number(&jpeg, None, &into), 2);
+        let moved = place(&jpeg, None, &into, How::Move, Some(2), &|_| {}).unwrap();
+        assert_eq!(names(&into), ["IMG_1-2.JPG", "IMG_1-2.JPG.xmp", "IMG_1.JPG"], "numbered after the photo's own name");
+        put_back(&moved).unwrap();
+        assert_eq!(names(&into), ["IMG_1.JPG"]);
+        assert_eq!(names(&dir), ["Day 2", "IMG_1.HEIC", "IMG_1.HEIC.xmp", "IMG_1.JPG", "IMG_1.JPG.xmp", "IMG_1.xmp", "L1.DNG", "L1.DNG.xmp", "Paris_003.JPG.xmp"], "moved back with it");
         let _ = std::fs::remove_dir_all(dir);
     }
 

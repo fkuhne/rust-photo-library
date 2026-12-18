@@ -36,8 +36,9 @@ struct Gone {
 }
 
 /// A photo's files: itself, its companion, the JPEG shot beside it or an iPhone's edited render,
-/// its sidecar if it has one, and an iPhone's files beside it, its adjustments and its Live
-/// Photo's movie (record 0038). A sidecar beside a file that gets none, as a JPEG alone, isn't the
+/// its sidecar if it has one, `DSC1.xmp` beside a RAW file, `IMG_1.JPG.xmp` beside any other
+/// (record 0045), and an iPhone's files beside it, its adjustments and its Live Photo's movie
+/// (record 0038). A sidecar of another name, as `IMG_1.xmp` beside a JPEG alone, isn't the
 /// photo's, and stays.
 pub fn files_of(photo: &Path, companion: Option<&Path>) -> Vec<PathBuf> {
     let mut files = vec![photo.to_path_buf()];
@@ -207,7 +208,9 @@ mod tests {
         }
         assert_eq!(files_of(&dir.join("DSC1.ARW"), Some(&dir.join("DSC1.JPG"))), [dir.join("DSC1.ARW"), dir.join("DSC1.JPG"), dir.join("DSC1.xmp")]);
         assert_eq!(files_of(&dir.join("DSC2.ARW"), None), [dir.join("DSC2.ARW")], "no sidecar yet");
-        assert_eq!(files_of(&dir.join("Lone.jpg"), None), [dir.join("Lone.jpg")], "a JPEG's sidecar isn't one PhotoMatch writes, and stays");
+        assert_eq!(files_of(&dir.join("Lone.jpg"), None), [dir.join("Lone.jpg")], "a sidecar named as a RAW file's isn't a JPEG's, and stays");
+        std::fs::write(dir.join("Lone.jpg.xmp"), b"x").unwrap();
+        assert_eq!(files_of(&dir.join("Lone.jpg"), None), [dir.join("Lone.jpg"), dir.join("Lone.jpg.xmp")], "its own goes with it (record 0045)");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
